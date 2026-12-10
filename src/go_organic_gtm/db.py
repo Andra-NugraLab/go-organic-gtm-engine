@@ -58,6 +58,19 @@ CREATE TABLE IF NOT EXISTS suppressions (
     source TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS decision_makers (
+    dm_key TEXT PRIMARY KEY,
+    piva TEXT NOT NULL,
+    domain TEXT,
+    full_name TEXT NOT NULL,
+    role_title TEXT NOT NULL,
+    role_priority INTEGER NOT NULL DEFAULT 0,
+    source_type TEXT NOT NULL,
+    source_url TEXT NOT NULL,
+    evidence_snippet TEXT,
+    extracted_at TEXT NOT NULL
+);
 """
 
 
@@ -262,6 +275,57 @@ def upsert_site_signals(conn: sqlite3.Connection, records: Iterable[dict[str, ob
         phones_found=excluded.phones_found,
         signal_score=excluded.signal_score,
         crawled_at=excluded.crawled_at
+    """
+    with conn:
+        conn.executemany(sql, rows)
+    return len(rows)
+
+
+def upsert_decision_makers(conn: sqlite3.Connection, records: Iterable[dict[str, object]]) -> int:
+    now = utc_now_iso()
+    rows = []
+    for r in records:
+        rows.append(
+            (
+                r["dm_key"],
+                r["piva"],
+                r.get("domain", "") or "",
+                r["full_name"],
+                r["role_title"],
+                int(r.get("role_priority", 0) or 0),
+                r.get("source_type", "GOVERNANCE_PDF"),
+                r.get("source_url", ""),
+                r.get("evidence_snippet", "") or "",
+                r.get("extracted_at", now),
+            )
+        )
+    if not rows:
+        return 0
+    sql = """
+    INSERT INTO decision_makers (
+        dm_key, piva, domain, full_name, role_title, role_priority,
+        source_type, source_url, evidence_snippet, extracted_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(dm_key) DO UPDATE SET
+        domain=COALESCE(NULLIF(excluded.domain, ''), decision_makers.domain),
+        role_title=CASE
+            WHEN excluded.role_priority >= decision_makers.role_priority THEN excluded.role_title
+            ELSE decision_makers.role_title
+        END,
+        role_priority=MAX(excluded.role_priority, decision_makers.role_priority),
+        source_type=CASE
+            WHEN excluded.role_priority >= decision_makers.role_priority THEN excluded.source_type
+            ELSE decision_makers.source_type
+        END,
+        source_url=CASE
+            WHEN excluded.role_priority >= decision_makers.role_priority THEN excluded.source_url
+            ELSE decision_makers.source_url
+        END,
+        evidence_snippet=CASE
+            WHEN excluded.role_priority >= decision_makers.role_priority THEN excluded.evidence_snippet
+            ELSE decision_makers.evidence_snippet
+        END,
+        extracted_at=excluded.extracted_at
     """
     with conn:
         conn.executemany(sql, rows)

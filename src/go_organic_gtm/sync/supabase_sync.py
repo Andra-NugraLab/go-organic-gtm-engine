@@ -74,6 +74,19 @@ SITE_SIGNAL_BOOL_COLS = (
     "running_meta_ads",
 )
 
+DECISION_MAKER_COLS = [
+    "dm_key",
+    "piva",
+    "domain",
+    "full_name",
+    "role_title",
+    "role_priority",
+    "source_type",
+    "source_url",
+    "evidence_snippet",
+    "extracted_at",
+]
+
 
 def sql_literal(val: object, is_bool: bool = False, is_int: bool = False) -> str:
     if val is None:
@@ -195,6 +208,34 @@ def load_sqlite_site_signals(
     return rows
 
 
+def load_sqlite_decision_makers(
+    db_path: Path,
+    limit: int = 0,
+    only_verified: bool = False,
+) -> list[dict[str, object]]:
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='decision_makers'"
+    ).fetchone()
+    if not has_table:
+        conn.close()
+        return []
+    where = ""
+    if only_verified:
+        st = ", ".join(f"'{s}'" for s in VERIFIED_STATUSES)
+        where = f"WHERE piva IN (SELECT piva FROM companies WHERE website_resolution_status IN ({st}))"
+    lim = f"LIMIT {int(limit)}" if limit > 0 else ""
+    sql = f"SELECT {', '.join(DECISION_MAKER_COLS)} FROM decision_makers {where} ORDER BY role_priority DESC, dm_key ASC {lim}"
+    rows = []
+    for r in conn.execute(sql).fetchall():
+        d = dict(r)
+        d["role_priority"] = int(d["role_priority"] or 0)
+        rows.append(d)
+    conn.close()
+    return rows
+
+
 def sync_table_via_rest(
     rows: list[dict[str, object]],
     table: str,
@@ -240,6 +281,7 @@ def main() -> None:
     parser.add_argument("--only-with-website", action="store_true", help="Only sync rows that already have website_url")
     parser.add_argument("--only-verified", action="store_true", help="Only sync verified companies (PIVA_VERIFIED, LEGACY_VERIFIED, PMI_OPEN_DATA) and their site_signals")
     parser.add_argument("--companies-only", action="store_true", help="Skip syncing site_signals table")
+    parser.add_argument("--sync-dms", action="store_true", help="Also sync decision_makers table (requires 002_add_decision_makers.sql)")
     args = parser.parse_args()
 
     load_local_env(env_file=args.env_file or None, override=bool(args.env_file))
@@ -274,6 +316,10 @@ def main() -> None:
         if not args.companies_only:
             sig_rows = load_sqlite_site_signals(db_path, limit=args.limit, only_verified=args.only_verified)
             sig_res = sync_table_via_rest(sig_rows, "site_signals", "domain", url, key, batch_size=args.batch_size)
+        dm_res = {"rows_synced": 0, "batches": 0}
+        if args.sync_dms:
+            dm_rows = load_sqlite_decision_makers(db_path, limit=args.limit, only_verified=args.only_verified)
+            dm_res = sync_table_via_rest(dm_rows, "decision_makers", "dm_key", url, key, batch_size=args.batch_size)
         print(
             json.dumps(
                 {
@@ -282,7 +328,8 @@ def main() -> None:
                     "only_verified": args.only_verified,
                     "companies_synced": comp_res["rows_synced"],
                     "site_signals_synced": sig_res["rows_synced"],
-                    "batches": comp_res["batches"] + sig_res["batches"],
+                    "decision_makers_synced": dm_res["rows_synced"],
+                    "batches": comp_res["batches"] + sig_res["batches"] + dm_res["batches"],
                 },
                 indent=2,
             )
