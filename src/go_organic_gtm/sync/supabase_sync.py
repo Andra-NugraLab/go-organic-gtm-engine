@@ -13,10 +13,13 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 
 from go_organic_gtm.env import load_local_env
+
+VERIFIED_STATUSES = ("PIVA_VERIFIED", "LEGACY_VERIFIED", "PMI_OPEN_DATA")
 
 COMPANY_COLS = [
     "piva",
@@ -140,10 +143,21 @@ def build_upsert_sql(rows: list[dict[str, object]]) -> str:
     )
 
 
-def load_sqlite_companies(db_path: Path, limit: int = 0, only_with_website: bool = False) -> list[dict[str, object]]:
+def load_sqlite_companies(
+    db_path: Path,
+    limit: int = 0,
+    only_with_website: bool = False,
+    only_verified: bool = False,
+) -> list[dict[str, object]]:
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
-    where = "WHERE website_url IS NOT NULL AND website_url <> ''" if only_with_website else ""
+    clauses: list[str] = []
+    if only_with_website:
+        clauses.append("website_url IS NOT NULL AND website_url <> ''")
+    if only_verified:
+        st = ", ".join(f"'{s}'" for s in VERIFIED_STATUSES)
+        clauses.append(f"website_resolution_status IN ({st})")
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     lim = f"LIMIT {int(limit)}" if limit > 0 else ""
     sql = f"SELECT {', '.join(COMPANY_COLS)} FROM companies {where} ORDER BY estimated_min_eur DESC, piva ASC {lim}"
     rows = []
@@ -156,11 +170,19 @@ def load_sqlite_companies(db_path: Path, limit: int = 0, only_with_website: bool
     return rows
 
 
-def load_sqlite_site_signals(db_path: Path, limit: int = 0) -> list[dict[str, object]]:
+def load_sqlite_site_signals(
+    db_path: Path,
+    limit: int = 0,
+    only_verified: bool = False,
+) -> list[dict[str, object]]:
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
+    where = ""
+    if only_verified:
+        st = ", ".join(f"'{s}'" for s in VERIFIED_STATUSES)
+        where = f"WHERE piva IN (SELECT piva FROM companies WHERE website_resolution_status IN ({st}))"
     lim = f"LIMIT {int(limit)}" if limit > 0 else ""
-    sql = f"SELECT {', '.join(SITE_SIGNAL_COLS)} FROM site_signals ORDER BY signal_score DESC, domain ASC {lim}"
+    sql = f"SELECT {', '.join(SITE_SIGNAL_COLS)} FROM site_signals {where} ORDER BY signal_score DESC, domain ASC {lim}"
     rows = []
     for r in conn.execute(sql).fetchall():
         d = dict(r)
@@ -208,19 +230,27 @@ def sync_via_rest(rows: list[dict[str, object]], supabase_url: str, service_role
 
 
 def main() -> None:
-    load_local_env()
     parser = argparse.ArgumentParser(description="Sync SQLite companies & site_signals to Supabase PostgreSQL.")
     parser.add_argument("--db", required=True, help="Path to local SQLite DB")
+    parser.add_argument("--env-file", default="", help="Explicit .env file (e.g. .env.prod) to override default Sandbox .env")
     parser.add_argument("--via-rest", action="store_true", help="Push directly via Supabase PostgREST (uses SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)")
     parser.add_argument("--export-sql-dir", default="", help="Optional directory to write chunked SQL upsert files")
     parser.add_argument("--batch-size", type=int, default=500, help="Batch size per request/chunk")
     parser.add_argument("--limit", type=int, default=0, help="Optional row limit (0 = all)")
     parser.add_argument("--only-with-website", action="store_true", help="Only sync rows that already have website_url")
+    parser.add_argument("--only-verified", action="store_true", help="Only sync verified companies (PIVA_VERIFIED, LEGACY_VERIFIED, PMI_OPEN_DATA) and their site_signals")
     parser.add_argument("--companies-only", action="store_true", help="Skip syncing site_signals table")
     args = parser.parse_args()
 
+    load_local_env(env_file=args.env_file or None, override=bool(args.env_file))
+
     db_path = Path(args.db)
-    rows = load_sqlite_companies(db_path, limit=args.limit, only_with_website=args.only_with_website)
+    rows = load_sqlite_companies(
+        db_path,
+        limit=args.limit,
+        only_with_website=args.only_with_website,
+        only_verified=args.only_verified,
+    )
 
     if args.export_sql_dir:
         out_dir = Path(args.export_sql_dir)
@@ -238,15 +268,18 @@ def main() -> None:
         key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
         if not url or not key:
             raise SystemExit("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY environment variables (or .env) first.")
+        target_host = urlparse(url).hostname or ""
         comp_res = sync_table_via_rest(rows, "companies", "piva", url, key, batch_size=args.batch_size)
         sig_res = {"rows_synced": 0, "batches": 0}
         if not args.companies_only:
-            sig_rows = load_sqlite_site_signals(db_path, limit=args.limit)
+            sig_rows = load_sqlite_site_signals(db_path, limit=args.limit, only_verified=args.only_verified)
             sig_res = sync_table_via_rest(sig_rows, "site_signals", "domain", url, key, batch_size=args.batch_size)
         print(
             json.dumps(
                 {
                     "mode": "postgrest_upsert",
+                    "target_host": target_host,
+                    "only_verified": args.only_verified,
                     "companies_synced": comp_res["rows_synced"],
                     "site_signals_synced": sig_res["rows_synced"],
                     "batches": comp_res["batches"] + sig_res["batches"],

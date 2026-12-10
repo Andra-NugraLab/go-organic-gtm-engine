@@ -595,9 +595,9 @@ def persist_crawl_results(conn, results: list[dict[str, object]]) -> dict[str, i
 
 
 def main() -> None:
-    load_local_env()
     parser = argparse.ArgumentParser(description="Async Italian B2B site crawler (DB resumable or benchmark JSON).")
     parser.add_argument("--db", default="", help="SQLite DB path (resumable production mode)")
+    parser.add_argument("--env-file", default="", help="Optional explicit .env file path")
     parser.add_argument("--input-master-json", default="", help="Legacy read-only Master_Verified JSON benchmark")
     parser.add_argument("--limit", type=int, default=100, help="Number of domains to crawl")
     parser.add_argument("--concurrency", type=int, default=15, help="Async concurrency")
@@ -605,6 +605,8 @@ def main() -> None:
     parser.add_argument("--only-verified", action="store_true", help="Skip CANDIDATE_NAME_MATCH rows in DB mode")
     parser.add_argument("--output-report", required=True, help="Aggregate JSON report path")
     args = parser.parse_args()
+
+    load_local_env(env_file=args.env_file or None, override=bool(args.env_file))
 
     if not args.db and not args.input_master_json:
         raise SystemExit("Specify either --db or --input-master-json.")

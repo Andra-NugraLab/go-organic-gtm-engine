@@ -472,9 +472,9 @@ async def run_batch(
 
 
 def main() -> None:
-    load_local_env()
     parser = argparse.ArgumentParser(description="Resumable Italian B2B Website Resolver (Codex-ready CLI).")
     parser.add_argument("--db", required=True, help="SQLite DB path")
+    parser.add_argument("--env-file", default="", help="Optional explicit .env file path")
     parser.add_argument("--limit", type=int, default=50, help="Batch size (default 50)")
     parser.add_argument("--region", default="", help="Optional region filter (e.g. Lombardia)")
     parser.add_argument("--cluster", default="", help="Optional sector_cluster filter")
@@ -484,6 +484,8 @@ def main() -> None:
     parser.add_argument("--skip-tier2", action="store_true", help="Disable Tier 2 search API even if key is set")
     parser.add_argument("--output-report", required=True, help="Aggregate JSON report path")
     args = parser.parse_args()
+
+    load_local_env(env_file=args.env_file or None, override=bool(args.env_file))
 
     statuses = [s.strip() for s in args.statuses.split(",") if s.strip()]
     if not statuses:

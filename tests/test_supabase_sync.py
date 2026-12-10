@@ -2,9 +2,15 @@
 
 import os
 
-from go_organic_gtm.db import init_db, upsert_site_signals
+import pytest
+
+from go_organic_gtm.db import init_db, upsert_companies, upsert_site_signals
 from go_organic_gtm.env import load_local_env
-from go_organic_gtm.sync.supabase_sync import build_upsert_sql, load_sqlite_site_signals
+from go_organic_gtm.sync.supabase_sync import (
+    build_upsert_sql,
+    load_sqlite_companies,
+    load_sqlite_site_signals,
+)
 
 
 def test_build_upsert_sql_escaping_and_booleans():
@@ -71,4 +77,46 @@ def test_load_sqlite_site_signals_and_env_loader(tmp_path):
     os.environ.pop("TEST_GTM_KEY_ONLY", None)
     keys = load_local_env(extra_paths=(env_file,))
     assert "TEST_GTM_KEY_ONLY" in keys
-    assert os.environ.pop("TEST_GTM_KEY_ONLY", None) == "dummy_val"
+    assert os.environ["TEST_GTM_KEY_ONLY"] == "dummy_val"
+
+    prod_env = tmp_path / ".env.prod"
+    prod_env.write_text('TEST_GTM_KEY_ONLY="prod_val"\n', encoding="utf-8")
+    keys_prod = load_local_env(env_file=prod_env, override=True)
+    assert "TEST_GTM_KEY_ONLY" in keys_prod
+    assert os.environ.pop("TEST_GTM_KEY_ONLY", None) == "prod_val"
+
+    with pytest.raises(FileNotFoundError):
+        load_local_env(env_file=tmp_path / ".env.missing", override=True)
+
+
+def test_only_verified_filter_for_prod_promotion(tmp_path):
+    db_path = tmp_path / "prod_gate.db"
+    conn = init_db(db_path)
+    upsert_companies(conn, [
+        {
+            "piva": "00000000001",
+            "company_name": "VERIFIED S.R.L.",
+            "website_url": "https://verified.example.invalid",
+            "domain": "verified.example.invalid",
+            "website_resolution_status": "PIVA_VERIFIED",
+            "source": "anac_soa_v2",
+        },
+        {
+            "piva": "00000000002",
+            "company_name": "UNVERIFIED S.R.L.",
+            "website_url": "https://cand.example.invalid",
+            "domain": "cand.example.invalid",
+            "website_resolution_status": "CANDIDATE_NAME_MATCH",
+            "source": "anac_soa_v2",
+        },
+    ])
+    upsert_site_signals(conn, [
+        {"domain": "verified.example.invalid", "piva": "00000000001", "reachable": True, "signal_score": 40},
+        {"domain": "cand.example.invalid", "piva": "00000000002", "reachable": True, "signal_score": 20},
+    ])
+    conn.close()
+
+    verified_co = load_sqlite_companies(db_path, only_verified=True)
+    verified_sig = load_sqlite_site_signals(db_path, only_verified=True)
+    assert [c["piva"] for c in verified_co] == ["00000000001"]
+    assert [s["domain"] for s in verified_sig] == ["verified.example.invalid"]
