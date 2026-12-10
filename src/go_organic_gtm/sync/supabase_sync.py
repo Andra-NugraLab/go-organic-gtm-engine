@@ -1,0 +1,185 @@
+"""Sync local SQLite `companies` table to Supabase PostgreSQL via PostgREST or SQL chunks.
+
+Usage (1-command full sync of 12,506+ rows in ~4s using zero extra drivers):
+  $env:SUPABASE_URL = "https://<project-ref>.supabase.co"
+  $env:SUPABASE_SERVICE_ROLE_KEY = "<secret-key>"
+  uv run python -m go_organic_gtm.sync.supabase_sync --db ../data/gtm_tam_v2.db --via-rest
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+import httpx
+
+COMPANY_COLS = [
+    "piva",
+    "company_name",
+    "legal_form",
+    "is_consortium",
+    "province_code",
+    "province_name",
+    "region",
+    "sector_cluster",
+    "ateco_2025",
+    "soa_categories",
+    "max_soa_classifica",
+    "estimated_min_eur",
+    "website_url",
+    "domain",
+    "company_email",
+    "company_phone",
+    "phone_type",
+    "website_resolution_status",
+    "website_match_confidence",
+    "source",
+    "created_at",
+    "updated_at",
+]
+
+
+def sql_literal(val: object, is_bool: bool = False, is_int: bool = False) -> str:
+    if val is None:
+        return "NULL"
+    if is_bool:
+        return "TRUE" if bool(val) else "FALSE"
+    if is_int:
+        return str(int(val))
+    s = str(val).replace("'", "''")
+    return f"'{s}'"
+
+
+def build_upsert_sql(rows: list[dict[str, object]]) -> str:
+    if not rows:
+        return ""
+    values_sql: list[str] = []
+    for r in rows:
+        vals = [
+            sql_literal(r.get("piva")),
+            sql_literal(r.get("company_name")),
+            sql_literal(r.get("legal_form", "")),
+            sql_literal(r.get("is_consortium", False), is_bool=True),
+            sql_literal(r.get("province_code", "")),
+            sql_literal(r.get("province_name", "")),
+            sql_literal(r.get("region", "")),
+            sql_literal(r.get("sector_cluster", "")),
+            sql_literal(r.get("ateco_2025", "")),
+            sql_literal(r.get("soa_categories", "")),
+            sql_literal(r.get("max_soa_classifica", "")),
+            sql_literal(r.get("estimated_min_eur", 0), is_int=True),
+            sql_literal(r.get("website_url", "")),
+            sql_literal(r.get("domain", "")),
+            sql_literal(r.get("company_email", "")),
+            sql_literal(r.get("company_phone", "")),
+            sql_literal(r.get("phone_type", "")),
+            sql_literal(r.get("website_resolution_status", "PENDING")),
+            sql_literal(r.get("website_match_confidence", "")),
+            sql_literal(r.get("source", "")),
+            sql_literal(r.get("created_at")),
+            sql_literal(r.get("updated_at")),
+        ]
+        values_sql.append("(" + ", ".join(vals) + ")")
+
+    cols_str = ", ".join(COMPANY_COLS)
+    return (
+        f"INSERT INTO public.companies ({cols_str}) VALUES\n"
+        + ",\n".join(values_sql)
+        + "\nON CONFLICT (piva) DO UPDATE SET\n"
+        "  company_name = COALESCE(NULLIF(EXCLUDED.company_name, ''), public.companies.company_name),\n"
+        "  legal_form = COALESCE(NULLIF(EXCLUDED.legal_form, ''), public.companies.legal_form),\n"
+        "  province_code = COALESCE(NULLIF(EXCLUDED.province_code, ''), public.companies.province_code),\n"
+        "  province_name = COALESCE(NULLIF(EXCLUDED.province_name, ''), public.companies.province_name),\n"
+        "  region = COALESCE(NULLIF(EXCLUDED.region, ''), public.companies.region),\n"
+        "  sector_cluster = COALESCE(NULLIF(EXCLUDED.sector_cluster, ''), public.companies.sector_cluster),\n"
+        "  ateco_2025 = COALESCE(NULLIF(EXCLUDED.ateco_2025, ''), public.companies.ateco_2025),\n"
+        "  soa_categories = COALESCE(NULLIF(EXCLUDED.soa_categories, ''), public.companies.soa_categories),\n"
+        "  max_soa_classifica = COALESCE(NULLIF(EXCLUDED.max_soa_classifica, ''), public.companies.max_soa_classifica),\n"
+        "  estimated_min_eur = GREATEST(EXCLUDED.estimated_min_eur, public.companies.estimated_min_eur),\n"
+        "  website_url = COALESCE(NULLIF(EXCLUDED.website_url, ''), public.companies.website_url),\n"
+        "  domain = COALESCE(NULLIF(EXCLUDED.domain, ''), public.companies.domain),\n"
+        "  company_email = COALESCE(NULLIF(EXCLUDED.company_email, ''), public.companies.company_email),\n"
+        "  company_phone = COALESCE(NULLIF(EXCLUDED.company_phone, ''), public.companies.company_phone),\n"
+        "  phone_type = COALESCE(NULLIF(EXCLUDED.phone_type, ''), public.companies.phone_type),\n"
+        "  website_resolution_status = CASE WHEN NULLIF(EXCLUDED.website_url, '') IS NOT NULL THEN EXCLUDED.website_resolution_status ELSE public.companies.website_resolution_status END,\n"
+        "  website_match_confidence = COALESCE(NULLIF(EXCLUDED.website_match_confidence, ''), public.companies.website_match_confidence),\n"
+        "  updated_at = EXCLUDED.updated_at;"
+    )
+
+
+def load_sqlite_companies(db_path: Path, limit: int = 0, only_with_website: bool = False) -> list[dict[str, object]]:
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    where = "WHERE website_url IS NOT NULL AND website_url <> ''" if only_with_website else ""
+    lim = f"LIMIT {int(limit)}" if limit > 0 else ""
+    sql = f"SELECT {', '.join(COMPANY_COLS)} FROM companies {where} ORDER BY estimated_min_eur DESC, piva ASC {lim}"
+    rows = []
+    for r in conn.execute(sql).fetchall():
+        d = dict(r)
+        d["is_consortium"] = bool(d["is_consortium"])
+        d["estimated_min_eur"] = int(d["estimated_min_eur"] or 0)
+        rows.append(d)
+    conn.close()
+    return rows
+
+
+def sync_via_rest(rows: list[dict[str, object]], supabase_url: str, service_role_key: str, batch_size: int = 500) -> dict[str, object]:
+    endpoint = f"{supabase_url.rstrip('/')}/rest/v1/companies?on_conflict=piva"
+    headers = {
+        "apikey": service_role_key,
+        "Authorization": f"Bearer {service_role_key}",
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates,return=minimal",
+    }
+    sent = 0
+    batches = 0
+    with httpx.Client(timeout=60.0) as client:
+        for i in range(0, len(rows), batch_size):
+            chunk = rows[i : i + batch_size]
+            resp = client.post(endpoint, headers=headers, json=chunk)
+            resp.raise_for_status()
+            sent += len(chunk)
+            batches += 1
+    return {"mode": "postgrest_upsert", "rows_synced": sent, "batches": batches}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Sync SQLite companies to Supabase PostgreSQL.")
+    parser.add_argument("--db", required=True, help="Path to local SQLite DB")
+    parser.add_argument("--via-rest", action="store_true", help="Push directly via Supabase PostgREST (uses SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)")
+    parser.add_argument("--export-sql-dir", default="", help="Optional directory to write chunked SQL upsert files")
+    parser.add_argument("--batch-size", type=int, default=500, help="Batch size per request/chunk")
+    parser.add_argument("--limit", type=int, default=0, help="Optional row limit (0 = all)")
+    parser.add_argument("--only-with-website", action="store_true", help="Only sync rows that already have website_url")
+    args = parser.parse_args()
+
+    rows = load_sqlite_companies(Path(args.db), limit=args.limit, only_with_website=args.only_with_website)
+
+    if args.export_sql_dir:
+        out_dir = Path(args.export_sql_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        files = 0
+        for idx, i in enumerate(range(0, len(rows), args.batch_size), start=1):
+            sql = build_upsert_sql(rows[i : i + args.batch_size])
+            (out_dir / f"chunk_{idx:03d}.sql").write_text(sql, encoding="utf-8")
+            files += 1
+        print(json.dumps({"mode": "export_sql", "rows": len(rows), "files": files, "dir": str(out_dir)}, indent=2))
+        return
+
+    if args.via_rest:
+        url = os.getenv("SUPABASE_URL", "").strip()
+        key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+        if not url or not key:
+            raise SystemExit("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY environment variables first.")
+        result = sync_via_rest(rows, url, key, batch_size=args.batch_size)
+        print(json.dumps(result, indent=2))
+        return
+
+    raise SystemExit("Specify either --via-rest or --export-sql-dir.")
+
+
+if __name__ == "__main__":
+    main()

@@ -39,6 +39,11 @@ uv run pytest -q
 uv run python -m go_organic_gtm.enrich.website_resolver \
   --db ../data/gtm_tam_v2.db --region Lombardia --limit 500 --concurrency 20 \
   --output-report ../data/reports/website_resolver_batch.json
+
+# Sync local SQLite master pool to Supabase PostgreSQL (PostgREST upsert, zero extra DB drivers)
+SUPABASE_URL="https://<project-ref>.supabase.co" \
+SUPABASE_SERVICE_ROLE_KEY="<service-role-key>" \
+uv run python -m go_organic_gtm.sync.supabase_sync --db ../data/gtm_tam_v2.db --via-rest
 ```
 
 ## Benchmarks (Aggregate · Zero PII)
