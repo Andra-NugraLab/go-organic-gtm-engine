@@ -298,7 +298,7 @@ def extract_text_from_pdf_bytes(
         chunks: list[str] = []
         for idx in page_indices:
             try:
-                txt = reader.pages[idx].extract_text() or ""
+                txt = (reader.pages[idx].extract_text() or "").replace("\x00", "")
                 if txt.strip():
                     chunks.append(txt)
             except Exception:

@@ -257,7 +257,10 @@ def sync_table_via_rest(
     batches = 0
     with httpx.Client(timeout=60.0) as client:
         for i in range(0, len(rows), batch_size):
-            chunk = rows[i : i + batch_size]
+            chunk = [
+                {k: (v.replace("\x00", "") if isinstance(v, str) else v) for k, v in row.items()}
+                for row in rows[i : i + batch_size]
+            ]
             resp = client.post(endpoint, headers=headers, json=chunk)
             resp.raise_for_status()
             sent += len(chunk)
