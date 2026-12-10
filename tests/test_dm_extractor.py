@@ -120,3 +120,53 @@ def test_sqlite_dm_upsert_and_only_verified_sync_filter(tmp_path):
 
     verified_dms = load_sqlite_decision_makers(db_path, only_verified=True)
     assert [d["full_name"] for d in verified_dms] == ["Mario Rossi"]
+
+
+def test_official_soa_attestato_block_extraction_and_footer_exclusion():
+    soa_pdf_text = """
+    ATTESTAZIONE DI QUALIFICAZIONE ALLA ESECUZIONE DI LAVORI PUBBLICI
+    Rappresentanti legali:
+    Direttori tecnici:
+    Titolo nome e cognome Codice Fiscale
+     MARCO MASCIA MScMRC70A01H501Z
+    Titolo nome e cognome Codice Fiscale
+    Arch. DANIELE SPADACENTA SPDDNL75B02F205X
+    Ing. ANTONIO RUGGERI RGGNTN80C03L219Y
+    Categorie e classifiche di qualificazione
+    Il Legale Rappresentante timbro della SOA Il Direttore Tecnico
+    LAURA CAPUTO FABIO FERRILLO
+    """.replace("MScMRC70A01H501Z", "MSCMRC70A01H501Z")
+
+    dms = extract_dms_from_text(
+        soa_pdf_text,
+        piva="00000000001",
+        domain="termotest.example.invalid",
+        source_type="GOVERNANCE_PDF",
+        source_url="https://termotest.example.invalid/soa.pdf",
+    )
+    by_name = {d["full_name"]: d for d in dms}
+    assert "Marco Mascia" in by_name
+    assert by_name["Marco Mascia"]["role_title"] == "Legale Rappresentante"
+    assert by_name["Marco Mascia"]["source_type"] == "SOA_ATTESTATO_PDF"
+    assert "MSCMRC70A01H501Z" not in str(by_name["Marco Mascia"]["evidence_snippet"])
+    assert "Daniele Spadacenta" in by_name
+    assert by_name["Daniele Spadacenta"]["role_title"] == "Direttore Tecnico"
+    assert "Laura Caputo" not in by_name
+
+
+def test_lowercase_prose_and_certifier_signatures_rejected():
+    text = """
+    La societa, nella persona del suo Amministratore Delegato, si pone come obiettivo la qualita.
+    Il Presidente e Direttore Generale Lorenzo Orsenigo ICMQ S.p.A.
+    Urbano Strada Direttore Generale di Apave Certification Italia
+    Calin Moldovean Presidente, Business Assurance Intertek Italia S.p.A.
+    Terry Boboige, Presidente Perry Johnson Registrars, Inc. (PJR)
+    """
+    dms = extract_dms_from_text(
+        text,
+        piva="00000000001",
+        domain="termotest.example.invalid",
+        source_type="GOVERNANCE_PDF",
+        source_url="https://termotest.example.invalid/iso.pdf",
+    )
+    assert dms == []

@@ -1,9 +1,11 @@
 """Deterministic Italian B2B Decision Maker Extractor (Governance PDFs & Corporate HTML).
 
 Extracts Amministratore Unico, Amministratore Delegato, Presidente del CdA,
-Legale Rappresentante, Direttore Generale/Commerciale/Tecnico from official Italian
-governance PDFs (Attestato SOA, ISO 9001, Modello 231, Codice Etico, Parita di Genere)
-at EUR 0 with strict anti-heading false-positive filtering.
+Legale Rappresentante, Direttore Generale/Commerciale/Tecnico from:
+  1. Official ANAC Attestato SOA PDFs (`Titolo nome e cognome Codice Fiscale` blocks)
+     with strict exclusion of the SOA certifying agency's bottom `timbro della SOA` footer.
+  2. Italian governance PDFs (ISO 9001, Modello 231, Codice Etico, Parita di Genere)
+     with case-sensitive person-name guards, certifying-body blocklist, and cross-company dedup.
 """
 
 from __future__ import annotations
@@ -12,10 +14,11 @@ import argparse
 import asyncio
 import io
 import json
+import logging
 import re
 import time
 import unicodedata
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import httpx
@@ -24,6 +27,8 @@ from pypdf import PdfReader
 from go_organic_gtm.db import init_db, upsert_decision_makers
 from go_organic_gtm.enrich.async_crawler import UA
 from go_organic_gtm.env import load_local_env
+
+logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 ROLE_PATTERN = (
     r"Amministratore\s+Delegato|"
@@ -42,18 +47,32 @@ ROLE_PATTERN = (
     r"Fondatore"
 )
 
-HONORIFIC_PATTERN = r"(?:(?:Ing|Dott(?:\.?ssa)?|Geom|Arch|Avv|Prof|Rag|Sig(?:\.?ra)?|Per\.?\s*Ind)\.?\s+)"
+HONORIFIC_PATTERN = r"(?i:(?:Ing|Dott(?:\.?ssa)?|Geom|Arch|Avv|Prof|Rag|Sig(?:\.?ra)?|Per\.?\s*Ind)\.?\s+)"
 
 NAME_TOKEN = r"[A-ZÀÈÉÌÒÙ][A-Za-zÀ-ÖØ-öø-ÿ'’\-]{1,22}"
 NAME_SEQ = rf"{NAME_TOKEN}(?:[ \t]+(?:(?:d'|D'|di|Di|DI|de|De|DE|del|Del|DEL|della|Della|DELLA|da|Da|DA|la|La|LA|lo|Lo|LO)[ \t]+)?{NAME_TOKEN}){{1,3}}"
 
+# Case-sensitive on NAME_SEQ so lowercase Italian prose words NEVER match!
 ROLE_BEFORE_NAME_RE = re.compile(
-    rf"(?:L['’]?\s*|Il\s+)?(?P<role>{ROLE_PATTERN})(?:[ \t]*[:\-–,][ \t]*|[ \t]*\n[ \t]*){HONORIFIC_PATTERN}?(?!{ROLE_PATTERN})(?P<name>{NAME_SEQ})",
-    re.I,
+    rf"(?i:(?:L['’]?\s*|Il\s+)?(?P<role>{ROLE_PATTERN}))(?:[ \t]*[:\-–,][ \t]*|[ \t]*\n[ \t]*){HONORIFIC_PATTERN}?(?!(?i:{ROLE_PATTERN}))(?P<name>{NAME_SEQ})"
 )
 
 NAME_BEFORE_ROLE_RE = re.compile(
-    rf"{HONORIFIC_PATTERN}?(?P<name>[A-ZÀÈÉÌÒÙ][a-zà-öø-ÿ'’\-]{{1,20}}(?:[ \t]+(?:(?:d'|di|de|del|della|da|la|lo)[ \t]+)?[A-ZÀÈÉÌÒÙ][a-zà-öø-ÿ'’\-]{{1,20}}){{1,3}})\s*(?:[,–\-|]\s*|\n\s*)(?:L['’]?\s*|Il\s+)?(?P<role>{ROLE_PATTERN})\b",
+    rf"{HONORIFIC_PATTERN}?(?P<name>[A-ZÀÈÉÌÒÙ][a-zà-öø-ÿ'’\-]{{1,20}}(?:[ \t]+(?:(?:d'|di|de|del|della|da|la|lo)[ \t]+)?[A-ZÀÈÉÌÒÙ][a-zà-öø-ÿ'’\-]{{1,20}}){{1,3}})[ \t]*(?:[,–\-|][ \t]*|\n[ \t]*)(?i:(?:L['’]?\s*|Il\s+)?(?P<role>{ROLE_PATTERN}))\b"
+)
+
+SOA_TABLE_HEADER_RE = re.compile(r"(?i)Titolo\s+nome\s+e\s+cognome\s+Codice\s+Fiscale")
+SOA_PERSON_CF_LINE_RE = re.compile(
+    rf"^\s*{HONORIFIC_PATTERN}?(?P<name>{NAME_SEQ})[ \t]+[A-Z]{{6}}\d{{2}}[A-Z]\d{{2}}[A-Z]\d{{3}}[A-Z]\b",
+    re.M,
+)
+
+CERTIFIER_CONTEXT_RE = re.compile(
+    r"timbro\s+della\s+soa|apave|icmq|intertek|perry\s+johnson|\bpjr\b|business\s+assurance|"
+    r"\bdnv\b|bureau\s+veritas|\bt[uü]v\b|\brina\b|\bsgs\b|dekra|lrqa|kiwa|certiquality|"
+    r"accredia|lead\s+auditor|anac\s+guidelines|chairman\s+and\s+general\s+manager|"
+    r"general\s+manager|sorveglianza\s+1",
+    re.I,
 )
 
 NAME_PARTICLES = frozenset({"di", "de", "del", "della", "delle", "dei", "degli", "da", "la", "lo"})
@@ -72,6 +91,10 @@ NON_PERSON_WORDS = frozenset({
     "industriali", "tecnico", "commerciale", "ufficio", "direttore", "fondatore", "socio",
     "unipersonale", "liquidazione", "statuto", "bilancio", "organigramma", "documento",
     "emissione", "validita", "scadenza", "regolamento", "europeo", "gdpr", "iso", "soa",
+    "per", "informazioni", "puntuali", "anche", "proposta", "organo", "pone", "come",
+    "obiettivo", "sovrintende", "alla", "produzione", "gli", "amministratori", "delegati",
+    "chairman", "general", "manager", "business", "assurance", "registrars", "and", "the",
+    "for", "with",
 })
 
 
@@ -89,7 +112,7 @@ def role_priority(role_title: str) -> int:
     if "presidente" in low:
         return 90
     if "legale rappresentante" in low:
-        return 85
+        return 90
     if "direttore generale" in low:
         return 80
     if "commerciale" in low:
@@ -191,6 +214,62 @@ def extract_text_from_pdf_bytes(
         return ""
 
 
+def extract_soa_attestato_dms(
+    text: str,
+    *,
+    piva: str,
+    domain: str,
+    source_url: str,
+) -> list[dict[str, object]]:
+    """Extract official Legale Rappresentante & Direttore Tecnico from ANAC Attestato SOA PDFs.
+
+    Never stores the 16-char Italian Codice Fiscale and strictly ignores the SOA agency's
+    bottom `timbro della SOA` signature footer.
+    """
+    if not text or not piva or not SOA_TABLE_HEADER_RE.search(text):
+        return []
+
+    # Truncate before categories & SOA agency footer
+    cut = text
+    for stop_pat in (r"(?i)Categorie\s+e\s+classifiche", r"(?i)timbro\s+della\s+SOA"):
+        m_stop = re.search(stop_pat, cut)
+        if m_stop:
+            cut = cut[: m_stop.start()]
+
+    parts = SOA_TABLE_HEADER_RE.split(cut)
+    if len(parts) < 2:
+        return []
+
+    best_by_key: dict[str, dict[str, object]] = {}
+    # Block 1 = Rappresentanti legali; Block 2 = Direttori tecnici
+    block_roles = [
+        ("Legale Rappresentante", 90, "SOA Rappresentanti legali"),
+        ("Direttore Tecnico", 65, "SOA Direttori tecnici"),
+    ]
+    for idx, block in enumerate(parts[1:3]):
+        role_title, prio, label = block_roles[idx]
+        for m in SOA_PERSON_CF_LINE_RE.finditer(block):
+            full_name = normalize_person_name(m.group("name"))
+            if not is_valid_person_name(full_name):
+                continue
+            dm_key = f"{piva}::{_ascii_lower(full_name)}"
+            prev = best_by_key.get(dm_key)
+            if prev is None or prio > int(prev["role_priority"]):
+                best_by_key[dm_key] = {
+                    "dm_key": dm_key,
+                    "piva": piva,
+                    "domain": domain,
+                    "full_name": full_name,
+                    "role_title": role_title,
+                    "role_priority": prio,
+                    "source_type": "SOA_ATTESTATO_PDF",
+                    "source_url": source_url,
+                    "evidence_snippet": f"{label}: {full_name}",
+                }
+
+    return sorted(best_by_key.values(), key=lambda r: (-int(r["role_priority"]), str(r["full_name"])))
+
+
 def extract_dms_from_text(
     text: str,
     *,
@@ -201,12 +280,26 @@ def extract_dms_from_text(
 ) -> list[dict[str, object]]:
     if not text or not piva:
         return []
-    # Normalize line breaks while keeping newline boundaries for signature blocks
+
+    # 1. Official ANAC Attestato SOA structured block parser (highest precision)
+    soa_dms = extract_soa_attestato_dms(text, piva=piva, domain=domain, source_url=source_url)
+    if soa_dms:
+        return soa_dms
+
+    # If this is an SOA certificate without parseable top table, never parse its bottom SOA agency footer
+    if re.search(r"(?i)timbro\s+della\s+SOA", text):
+        return []
+
+    # 2. Generic governance PDF / corporate HTML signature extraction
     norm_text = re.sub(r"[ \t]+", " ", text)
     best_by_key: dict[str, dict[str, object]] = {}
 
     for rx in (ROLE_BEFORE_NAME_RE, NAME_BEFORE_ROLE_RE):
         for m in rx.finditer(norm_text):
+            ctx_start = max(0, m.start() - 180)
+            ctx_end = min(len(norm_text), m.end() + 180)
+            if CERTIFIER_CONTEXT_RE.search(norm_text[ctx_start:ctx_end]):
+                continue
             raw_name = m.group("name")
             raw_role = m.group("role")
             full_name = normalize_person_name(raw_name)
@@ -312,17 +405,28 @@ async def run_extraction_batch(
             *(extract_for_company(client, sem, rec, max_pdf_bytes) for rec in targets)
         )
 
-    all_dms: list[dict[str, object]] = []
-    companies_with_dm = 0
+    raw_dms: list[dict[str, object]] = []
     total_pdfs_parsed = 0
     for dms, parsed in outcomes:
         total_pdfs_parsed += parsed
-        if dms:
-            companies_with_dm += 1
-            all_dms.extend(dms)
+        raw_dms.extend(dms)
 
+    # Cross-company certifier signatory filter: drop non-SOA GOVERNANCE_PDF names appearing in >= 2 distinct P.IVAs
+    name_pivas: dict[str, set[str]] = defaultdict(set)
+    for d in raw_dms:
+        if d.get("source_type") == "GOVERNANCE_PDF":
+            name_pivas[_ascii_lower(str(d["full_name"]))].add(str(d["piva"]))
+    repeated_certifiers = {nm for nm, pivas in name_pivas.items() if len(pivas) >= 2}
+
+    all_dms = [
+        d for d in raw_dms
+        if not (d.get("source_type") == "GOVERNANCE_PDF" and _ascii_lower(str(d["full_name"])) in repeated_certifiers)
+    ]
+
+    companies_with_dm = len({str(d["piva"]) for d in all_dms})
     elapsed = round(time.perf_counter() - t0, 2)
     role_counts = Counter(str(d["role_title"]) for d in all_dms)
+    source_counts = Counter(str(d["source_type"]) for d in all_dms)
     n = len(targets)
     summary = {
         "companies_scanned": n,
@@ -330,6 +434,8 @@ async def run_extraction_batch(
         "companies_with_dm": companies_with_dm,
         "company_dm_hit_rate_pct": round(100.0 * companies_with_dm / n, 1) if n else 0.0,
         "total_dms_extracted": len(all_dms),
+        "certifier_signatories_filtered": len(raw_dms) - len(all_dms),
+        "by_source_type": dict(source_counts),
         "top_roles": dict(role_counts.most_common(8)),
         "elapsed_seconds": elapsed,
     }
