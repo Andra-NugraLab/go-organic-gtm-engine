@@ -1,12 +1,16 @@
 """Unit tests for async Italian B2B site crawler pure extraction functions."""
 
+from go_organic_gtm.db import init_db, upsert_companies
 from go_organic_gtm.enrich.async_crawler import (
+    classify_phone_type,
     decode_cf_email,
     extract_all_emails,
     extract_governance_pdfs,
     extract_italian_phones,
     extract_pivas_from_html,
     extract_site_signals,
+    persist_crawl_results,
+    pick_best_email,
 )
 
 
@@ -69,3 +73,46 @@ def test_site_signals_and_governance_pdfs():
 
     pdfs = extract_governance_pdfs(html, "https://termotest.it/")
     assert pdfs == ["https://termotest.it/docs/attestato-soa-2026.pdf"]
+
+
+def test_spaced_piva_best_email_phone_type_and_db_persistence(tmp_path):
+    assert extract_pivas_from_html("<footer>P.I.: IT 0123 456 7890</footer>") == ["01234567890"]
+    assert pick_best_email(["info@other.it", "info@termotest.it", "vendite@termotest.it"], "termotest.it") == "vendite@termotest.it"
+    assert classify_phone_type(["+39 02 1234567", "+39 347 1234567"]) == "Mobile+Landline"
+    assert classify_phone_type(["+39 347 1234567"]) == "Mobile"
+    assert classify_phone_type(["06 54221481"]) == "Landline"
+
+    conn = init_db(tmp_path / "test.db")
+    upsert_companies(conn, [{
+        "piva": "00000000001",
+        "company_name": "TERMOTEST S.R.L.",
+        "website_url": "https://termotest.it",
+        "domain": "termotest.it",
+        "company_email": "",
+        "company_phone": "",
+        "source": "anac_soa_v2",
+    }])
+    stats = persist_crawl_results(conn, [{
+        "piva": "00000000001",
+        "domain": "termotest.it",
+        "reachable": True,
+        "http_status": 200,
+        "piva_footer_match": True,
+        "has_schema_jsonld": False,
+        "blocks_ai_crawlers": False,
+        "running_google_ads": True,
+        "running_meta_ads": False,
+        "incumbent_agency": "",
+        "pdfs": ["https://termotest.it/soa.pdf"],
+        "linkedin": [],
+        "emails": ["vendite@termotest.it"],
+        "phones": ["+39 02 1234567"],
+        "best_email": "vendite@termotest.it",
+        "best_phone": "+39 02 1234567",
+        "phone_type": "Landline",
+        "signal_score": 55,
+    }])
+    assert stats == {"site_signals_upserted": 1, "companies_enriched": 1}
+    row = conn.execute("SELECT company_email, company_phone, phone_type FROM companies WHERE piva='00000000001'").fetchone()
+    assert row == ("vendite@termotest.it", "+39 02 1234567", "Landline")
+    conn.close()

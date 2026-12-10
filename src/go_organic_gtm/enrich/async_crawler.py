@@ -28,7 +28,9 @@ from go_organic_gtm.config import (
     BLOCKED_EMAIL_LOCALS,
     PEC_MARKERS,
 )
+from go_organic_gtm.db import init_db, update_companies_from_crawl, upsert_site_signals
 from go_organic_gtm.enrich.signal_scorer import score_account_signals
+from go_organic_gtm.env import load_local_env
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -80,7 +82,7 @@ PHONE_RE = re.compile(
 )
 
 PIVA_CTX_RE = re.compile(
-    r"(?:p\.?\s*iva|partita\s*iva|c\.?\s*f\.?|codice\s*fiscale|vat)[\s:.\-/]{0,12}(?:IT)?(\d{11})\b",
+    r"(?:p\.?\s*iva|partita\s*iva|c\.?\s*f\.?|codice\s*fiscale|vat|p\.?\s*i\.?)[\s:.\-/]{1,12}(?:IT\s*)?((?:\d[\s.\-]?){11})(?!\d)",
     re.I,
 )
 
@@ -233,14 +235,53 @@ def classify_email_local(email: str) -> str:
     return "TIER_3_OTHER"
 
 
+def pick_best_email(emails: list[str], site_domain: str) -> str:
+    if not emails:
+        return ""
+    site_dom = (site_domain or "").lower().lstrip("www.")
+
+    def _rank(email: str) -> tuple[int, int]:
+        dom = email.rsplit("@", 1)[1].lower() if "@" in email else ""
+        same_dom = 0 if (site_dom and (dom == site_dom or dom.endswith("." + site_dom))) else 1
+        tier = classify_email_local(email)
+        tier_rank = 0 if tier == "TIER_1_COMMERCIAL" else (1 if tier == "TIER_2_GENERAL" else 2)
+        return (same_dom, tier_rank)
+
+    return min(emails, key=_rank)
+
+
+def classify_phone_type(phones: list[str]) -> str:
+    if not phones:
+        return ""
+    has_mobile = False
+    has_landline = False
+    for p in phones:
+        digits = re.sub(r"\D", "", p)
+        if digits.startswith("0039"):
+            digits = digits[4:]
+        elif digits.startswith("39") and len(digits) >= 11:
+            digits = digits[2:]
+        if digits.startswith("3"):
+            has_mobile = True
+        elif digits.startswith("0"):
+            has_landline = True
+    if has_mobile and has_landline:
+        return "Mobile+Landline"
+    if has_mobile:
+        return "Mobile"
+    if has_landline:
+        return "Landline"
+    return ""
+
+
 def extract_pivas_from_html(raw_html: str) -> list[str]:
     if not raw_html:
         return []
     plain = re.sub(r'(?s)<[^>]+>', ' ', raw_html)
     seen: list[str] = []
     for m in PIVA_CTX_RE.finditer(plain):
-        val = m.group(1)
-        if val not in seen:
+        val = re.sub(r"\D", "", m.group(1))
+        if len(val) == 11 and val not in seen:
             seen.append(val)
     return seen
 
@@ -399,11 +440,11 @@ async def crawl_one(
             resp = await client.get(url)
             status = resp.status_code
             if status >= 400:
-                return {"domain": domain, "reachable": False, "http_status": status}
+                return {"piva": expected_piva, "domain": domain, "reachable": False, "http_status": status}
             home_html = resp.text[:1_000_000]
             final_url = str(resp.url)
         except Exception:
-            return {"domain": domain, "reachable": False, "http_status": None}
+            return {"piva": expected_piva, "domain": domain, "reachable": False, "http_status": None}
 
         robots_txt = ""
         try:
@@ -443,6 +484,7 @@ async def crawl_one(
     )
 
     return {
+        "piva": expected_piva,
         "domain": domain,
         "reachable": True,
         "http_status": status,
@@ -452,6 +494,13 @@ async def crawl_one(
         "phones_count": len(phones),
         "pdfs_count": len(pdfs),
         "linkedin_count": len(linkedin),
+        "emails": emails,
+        "phones": phones,
+        "pdfs": pdfs,
+        "linkedin": linkedin,
+        "best_email": pick_best_email(emails, domain),
+        "best_phone": phones[0] if phones else "",
+        "phone_type": classify_phone_type(phones),
         "signal_score": sig_score,
         **signals,
     }
@@ -505,27 +554,98 @@ async def crawl_domains(
     return results, summary
 
 
+def persist_crawl_results(conn, results: list[dict[str, object]]) -> dict[str, int]:
+    signal_rows: list[dict[str, object]] = []
+    company_updates: list[dict[str, str]] = []
+    for r in results:
+        dom = str(r.get("domain", "") or "").strip()
+        if not dom:
+            continue
+        signal_rows.append(
+            {
+                "domain": dom,
+                "piva": str(r.get("piva", "") or ""),
+                "reachable": bool(r.get("reachable", False)),
+                "http_status": r.get("http_status"),
+                "piva_footer_match": bool(r.get("piva_footer_match", False)),
+                "has_schema_jsonld": bool(r.get("has_schema_jsonld", False)),
+                "blocks_ai_crawlers": bool(r.get("blocks_ai_crawlers", False)),
+                "running_google_ads": bool(r.get("running_google_ads", False)),
+                "running_meta_ads": bool(r.get("running_meta_ads", False)),
+                "incumbent_agency": str(r.get("incumbent_agency", "") or ""),
+                "governance_pdf_urls": json.dumps(r.get("pdfs", []) or [], ensure_ascii=False),
+                "linkedin_urls": json.dumps(r.get("linkedin", []) or [], ensure_ascii=False),
+                "emails_found": json.dumps(r.get("emails", []) or [], ensure_ascii=False),
+                "phones_found": json.dumps(r.get("phones", []) or [], ensure_ascii=False),
+                "signal_score": int(r.get("signal_score", 0) or 0),
+            }
+        )
+        if r.get("reachable") and r.get("piva") and (r.get("best_email") or r.get("best_phone")):
+            company_updates.append(
+                {
+                    "piva": str(r["piva"]),
+                    "company_email": str(r.get("best_email", "") or ""),
+                    "company_phone": str(r.get("best_phone", "") or ""),
+                    "phone_type": str(r.get("phone_type", "") or ""),
+                }
+            )
+    saved_signals = upsert_site_signals(conn, signal_rows)
+    updated_companies = update_companies_from_crawl(conn, company_updates)
+    return {"site_signals_upserted": saved_signals, "companies_enriched": updated_companies}
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Benchmark async Italian B2B site crawler.")
-    parser.add_argument("--input-master-json", required=True, help="Read-only Master_Verified JSON")
-    parser.add_argument("--limit", type=int, default=100, help="Number of domains to benchmark")
+    load_local_env()
+    parser = argparse.ArgumentParser(description="Async Italian B2B site crawler (DB resumable or benchmark JSON).")
+    parser.add_argument("--db", default="", help="SQLite DB path (resumable production mode)")
+    parser.add_argument("--input-master-json", default="", help="Legacy read-only Master_Verified JSON benchmark")
+    parser.add_argument("--limit", type=int, default=100, help="Number of domains to crawl")
     parser.add_argument("--concurrency", type=int, default=15, help="Async concurrency")
-    parser.add_argument("--output-report", required=True, help="Aggregate benchmark JSON path")
+    parser.add_argument("--recrawl", action="store_true", help="Re-crawl domains already in site_signals")
+    parser.add_argument("--only-verified", action="store_true", help="Skip CANDIDATE_NAME_MATCH rows in DB mode")
+    parser.add_argument("--output-report", required=True, help="Aggregate JSON report path")
     args = parser.parse_args()
 
-    rows = json.loads(Path(args.input_master_json).read_text(encoding="utf-8-sig"))
-    h = rows[0]
-    idx = {k: i for i, k in enumerate(h)}
-    targets: list[dict[str, str]] = []
-    for r in rows[1:]:
-        w = r[idx["Website_Corporate"]].strip() if idx["Website_Corporate"] < len(r) else ""
-        tier = r[idx["Tier_Category"]].strip() if idx["Tier_Category"] < len(r) else ""
-        if w.lower().startswith(("http://", "https://")):
-            targets.append({"website_url": w, "high_tier": tier == "Tier_A_Sniper"})
-        if len(targets) >= args.limit:
-            break
+    if not args.db and not args.input_master_json:
+        raise SystemExit("Specify either --db or --input-master-json.")
 
-    _, summary = asyncio.run(crawl_domains(targets, concurrency=args.concurrency))
+    if args.db:
+        conn = init_db(Path(args.db))
+        where = ["website_url IS NOT NULL", "website_url <> ''", "domain IS NOT NULL", "domain <> ''"]
+        if not args.recrawl:
+            where.append("domain NOT IN (SELECT domain FROM site_signals)")
+        if args.only_verified:
+            where.append("website_resolution_status IN ('PIVA_VERIFIED', 'LEGACY_VERIFIED', 'PMI_OPEN_DATA')")
+        sql = f"""
+        SELECT piva, website_url, estimated_min_eur
+        FROM companies
+        WHERE {' AND '.join(where)}
+        ORDER BY estimated_min_eur DESC, piva ASC
+        LIMIT ?
+        """
+        rows = conn.execute(sql, (args.limit,)).fetchall()
+        targets = [
+            {"piva": r[0], "website_url": r[1], "high_tier": int(r[2] or 0) >= 1_500_000}
+            for r in rows
+        ]
+        results, summary = asyncio.run(crawl_domains(targets, concurrency=args.concurrency))
+        db_stats = persist_crawl_results(conn, results)
+        conn.close()
+        summary.update(db_stats)
+    else:
+        rows = json.loads(Path(args.input_master_json).read_text(encoding="utf-8-sig"))
+        h = rows[0]
+        idx = {k: i for i, k in enumerate(h)}
+        targets = []
+        for r in rows[1:]:
+            w = r[idx["Website_Corporate"]].strip() if idx["Website_Corporate"] < len(r) else ""
+            tier = r[idx["Tier_Category"]].strip() if idx["Tier_Category"] < len(r) else ""
+            if w.lower().startswith(("http://", "https://")):
+                targets.append({"website_url": w, "high_tier": tier == "Tier_A_Sniper"})
+            if len(targets) >= args.limit:
+                break
+        _, summary = asyncio.run(crawl_domains(targets, concurrency=args.concurrency))
+
     out = Path(args.output_report)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")

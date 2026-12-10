@@ -16,6 +16,8 @@ from pathlib import Path
 
 import httpx
 
+from go_organic_gtm.env import load_local_env
+
 COMPANY_COLS = [
     "piva",
     "company_name",
@@ -40,6 +42,34 @@ COMPANY_COLS = [
     "created_at",
     "updated_at",
 ]
+
+SITE_SIGNAL_COLS = [
+    "domain",
+    "piva",
+    "reachable",
+    "http_status",
+    "piva_footer_match",
+    "has_schema_jsonld",
+    "blocks_ai_crawlers",
+    "running_google_ads",
+    "running_meta_ads",
+    "incumbent_agency",
+    "governance_pdf_urls",
+    "linkedin_urls",
+    "emails_found",
+    "phones_found",
+    "signal_score",
+    "crawled_at",
+]
+
+SITE_SIGNAL_BOOL_COLS = (
+    "reachable",
+    "piva_footer_match",
+    "has_schema_jsonld",
+    "blocks_ai_crawlers",
+    "running_google_ads",
+    "running_meta_ads",
+)
 
 
 def sql_literal(val: object, is_bool: bool = False, is_int: bool = False) -> str:
@@ -126,8 +156,34 @@ def load_sqlite_companies(db_path: Path, limit: int = 0, only_with_website: bool
     return rows
 
 
-def sync_via_rest(rows: list[dict[str, object]], supabase_url: str, service_role_key: str, batch_size: int = 500) -> dict[str, object]:
-    endpoint = f"{supabase_url.rstrip('/')}/rest/v1/companies?on_conflict=piva"
+def load_sqlite_site_signals(db_path: Path, limit: int = 0) -> list[dict[str, object]]:
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    lim = f"LIMIT {int(limit)}" if limit > 0 else ""
+    sql = f"SELECT {', '.join(SITE_SIGNAL_COLS)} FROM site_signals ORDER BY signal_score DESC, domain ASC {lim}"
+    rows = []
+    for r in conn.execute(sql).fetchall():
+        d = dict(r)
+        for col in SITE_SIGNAL_BOOL_COLS:
+            d[col] = bool(d[col])
+        d["signal_score"] = int(d["signal_score"] or 0)
+        d["piva"] = d["piva"] if d.get("piva") else None
+        rows.append(d)
+    conn.close()
+    return rows
+
+
+def sync_table_via_rest(
+    rows: list[dict[str, object]],
+    table: str,
+    conflict_col: str,
+    supabase_url: str,
+    service_role_key: str,
+    batch_size: int = 500,
+) -> dict[str, int]:
+    if not rows:
+        return {"rows_synced": 0, "batches": 0}
+    endpoint = f"{supabase_url.rstrip('/')}/rest/v1/{table}?on_conflict={conflict_col}"
     headers = {
         "apikey": service_role_key,
         "Authorization": f"Bearer {service_role_key}",
@@ -143,20 +199,28 @@ def sync_via_rest(rows: list[dict[str, object]], supabase_url: str, service_role
             resp.raise_for_status()
             sent += len(chunk)
             batches += 1
-    return {"mode": "postgrest_upsert", "rows_synced": sent, "batches": batches}
+    return {"rows_synced": sent, "batches": batches}
+
+
+def sync_via_rest(rows: list[dict[str, object]], supabase_url: str, service_role_key: str, batch_size: int = 500) -> dict[str, object]:
+    res = sync_table_via_rest(rows, "companies", "piva", supabase_url, service_role_key, batch_size=batch_size)
+    return {"mode": "postgrest_upsert", **res}
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sync SQLite companies to Supabase PostgreSQL.")
+    load_local_env()
+    parser = argparse.ArgumentParser(description="Sync SQLite companies & site_signals to Supabase PostgreSQL.")
     parser.add_argument("--db", required=True, help="Path to local SQLite DB")
     parser.add_argument("--via-rest", action="store_true", help="Push directly via Supabase PostgREST (uses SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)")
     parser.add_argument("--export-sql-dir", default="", help="Optional directory to write chunked SQL upsert files")
     parser.add_argument("--batch-size", type=int, default=500, help="Batch size per request/chunk")
     parser.add_argument("--limit", type=int, default=0, help="Optional row limit (0 = all)")
     parser.add_argument("--only-with-website", action="store_true", help="Only sync rows that already have website_url")
+    parser.add_argument("--companies-only", action="store_true", help="Skip syncing site_signals table")
     args = parser.parse_args()
 
-    rows = load_sqlite_companies(Path(args.db), limit=args.limit, only_with_website=args.only_with_website)
+    db_path = Path(args.db)
+    rows = load_sqlite_companies(db_path, limit=args.limit, only_with_website=args.only_with_website)
 
     if args.export_sql_dir:
         out_dir = Path(args.export_sql_dir)
@@ -173,9 +237,23 @@ def main() -> None:
         url = os.getenv("SUPABASE_URL", "").strip()
         key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
         if not url or not key:
-            raise SystemExit("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY environment variables first.")
-        result = sync_via_rest(rows, url, key, batch_size=args.batch_size)
-        print(json.dumps(result, indent=2))
+            raise SystemExit("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY environment variables (or .env) first.")
+        comp_res = sync_table_via_rest(rows, "companies", "piva", url, key, batch_size=args.batch_size)
+        sig_res = {"rows_synced": 0, "batches": 0}
+        if not args.companies_only:
+            sig_rows = load_sqlite_site_signals(db_path, limit=args.limit)
+            sig_res = sync_table_via_rest(sig_rows, "site_signals", "domain", url, key, batch_size=args.batch_size)
+        print(
+            json.dumps(
+                {
+                    "mode": "postgrest_upsert",
+                    "companies_synced": comp_res["rows_synced"],
+                    "site_signals_synced": sig_res["rows_synced"],
+                    "batches": comp_res["batches"] + sig_res["batches"],
+                },
+                indent=2,
+            )
+        )
         return
 
     raise SystemExit("Specify either --via-rest or --export-sql-dir.")

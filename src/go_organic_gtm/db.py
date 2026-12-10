@@ -166,10 +166,47 @@ def update_website_resolution(
     ]
     sql = """
     UPDATE companies
-    SET website_url = COALESCE(NULLIF(?, ''), website_url),
-        domain = COALESCE(NULLIF(?, ''), domain),
+    SET website_url = ?,
+        domain = ?,
         website_resolution_status = ?,
         website_match_confidence = ?,
+        updated_at = ?
+    WHERE piva = ?
+      AND website_resolution_status NOT IN ('LEGACY_VERIFIED', 'PMI_OPEN_DATA')
+    """
+    with conn:
+        conn.executemany(sql, rows)
+    return len(rows)
+
+
+def update_companies_from_crawl(
+    conn: sqlite3.Connection,
+    updates: Iterable[dict[str, str]],
+) -> int:
+    """Non-destructively fill company_email, company_phone, phone_type when empty."""
+    now = utc_now_iso()
+    rows = [
+        (
+            u.get("company_email", "") or "",
+            u.get("company_phone", "") or "",
+            u.get("company_phone", "") or "",
+            u.get("phone_type", "") or "",
+            now,
+            u["piva"],
+        )
+        for u in updates
+        if u.get("piva")
+    ]
+    if not rows:
+        return 0
+    sql = """
+    UPDATE companies
+    SET company_email = COALESCE(NULLIF(company_email, ''), ?),
+        company_phone = COALESCE(NULLIF(company_phone, ''), ?),
+        phone_type = CASE
+            WHEN (company_phone IS NULL OR company_phone = '') AND NULLIF(?, '') IS NOT NULL THEN ?
+            ELSE phone_type
+        END,
         updated_at = ?
     WHERE piva = ?
     """
