@@ -8,7 +8,9 @@ from go_organic_gtm.db import init_db, upsert_companies, upsert_decision_makers
 from go_organic_gtm.enrich.dm_extractor import (
     extract_dms_from_text,
     extract_text_from_pdf_bytes,
+    html_to_structured_text,
     is_valid_person_name,
+    role_priority,
 )
 from go_organic_gtm.sync.supabase_sync import load_sqlite_decision_makers
 
@@ -170,3 +172,31 @@ def test_lowercase_prose_and_certifier_signatures_rejected():
         source_url="https://termotest.example.invalid/iso.pdf",
     )
     assert dms == []
+
+
+def test_marketing_sales_digital_html_extraction_and_priority():
+    raw_html = """
+    <html><body>
+      <div><h3>Laura Esposito</h3><p>Marketing Director</p></div>
+      <li><span>Marco Ferri</span> - <span>Head of Digital</span></li>
+      <p>Direttore Commerciale: Andrea Gallo</p>
+      <p>CMO: Matteo Conti</p>
+      <p>Marketing Director: Digital Strategy</p>
+      <p>Head of Marketing: Social Media</p>
+      <p>Sales Director: Area Italia</p>
+    </body></html>
+    """
+    dms = extract_dms_from_text(
+        html_to_structured_text(raw_html),
+        piva="00000000001",
+        domain="termotest.example.invalid",
+        source_type="CORPORATE_HTML",
+        source_url="https://termotest.example.invalid/team",
+    )
+    by_name = {d["full_name"]: d for d in dms}
+    assert set(by_name.keys()) == {"Laura Esposito", "Marco Ferri", "Andrea Gallo", "Matteo Conti"}
+    assert by_name["Matteo Conti"]["role_priority"] == 92
+    assert by_name["Laura Esposito"]["role_priority"] == 90
+    assert by_name["Andrea Gallo"]["role_priority"] == 85
+    assert by_name["Marco Ferri"]["role_priority"] == 82
+    assert role_priority("Direttore Tecnico") == 65

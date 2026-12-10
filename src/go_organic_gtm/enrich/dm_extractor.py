@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import html as html_lib
 import io
 import json
 import logging
@@ -20,12 +21,13 @@ import time
 import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
+from urllib.parse import urljoin
 
 import httpx
 from pypdf import PdfReader
 
 from go_organic_gtm.db import init_db, upsert_decision_makers
-from go_organic_gtm.enrich.async_crawler import UA
+from go_organic_gtm.enrich.async_crawler import BAD_EXT, UA, clean_domain
 from go_organic_gtm.env import load_local_env
 
 logging.getLogger("pypdf").setLevel(logging.ERROR)
@@ -36,15 +38,41 @@ ROLE_PATTERN = (
     r"Presidente\s+del\s+C\.?d\.?A\.?|"
     r"Presidente|"
     r"Legale\s+Rappresentante|"
-    r"Direttore\s+Generale|"
-    r"Direttore\s+Commerciale|"
-    r"Responsabile\s+Commerciale|"
-    r"Direttore\s+Tecnico|"
-    r"Managing\s+Director|"
     r"Chief\s+Executive\s+Officer|"
+    r"Managing\s+Director|"
     r"CEO|"
+    r"Chief\s+Marketing\s+Officer|"
+    r"CMO|"
+    r"Marketing\s+Director|"
+    r"Direttore\s+Marketing|"
+    r"Head\s+of\s+Marketing|"
+    r"Responsabile\s+Marketing|"
+    r"Marketing\s+Manager|"
+    r"Head\s+of\s+Digital|"
+    r"Digital\s+Marketing\s+Manager|"
+    r"Digital\s+Manager|"
+    r"Responsabile\s+Digital|"
+    r"Responsabile\s+Comunicazione|"
+    r"Chief\s+Commercial\s+Officer|"
+    r"CCO|"
+    r"Sales\s+Director|"
+    r"Direttore\s+Commerciale|"
+    r"Direttore\s+Vendite|"
+    r"Head\s+of\s+Sales|"
+    r"VP\s+Sales|"
+    r"Responsabile\s+Commerciale|"
+    r"Business\s+Development\s+Manager|"
+    r"Head\s+of\s+Business\s+Development|"
+    r"Responsabile\s+Sviluppo\s+Commerciale|"
+    r"Direttore\s+Generale|"
+    r"Direttore\s+Tecnico|"
     r"Titolare|"
     r"Fondatore"
+)
+
+TEAM_SUBPAGE_HINTS = (
+    "team", "management", "organigramma", "chi-siamo", "about",
+    "azienda", "governance", "persone", "staff", "contatt", "contact",
 )
 
 HONORIFIC_PATTERN = r"(?i:(?:Ing|Dott(?:\.?ssa)?|Geom|Arch|Avv|Prof|Rag|Sig(?:\.?ra)?|Per\.?\s*Ind)\.?\s+)"
@@ -53,12 +81,16 @@ NAME_TOKEN = r"[A-ZÀÈÉÌÒÙ][A-Za-zÀ-ÖØ-öø-ÿ'’\-]{1,22}"
 NAME_SEQ = rf"{NAME_TOKEN}(?:[ \t]+(?:(?:d'|D'|di|Di|DI|de|De|DE|del|Del|DEL|della|Della|DELLA|da|Da|DA|la|La|LA|lo|Lo|LO)[ \t]+)?{NAME_TOKEN}){{1,3}}"
 
 # Case-sensitive on NAME_SEQ so lowercase Italian prose words NEVER match!
-ROLE_BEFORE_NAME_RE = re.compile(
-    rf"(?i:(?:L['’]?\s*|Il\s+)?(?P<role>{ROLE_PATTERN}))(?:[ \t]*[:\-–,][ \t]*|[ \t]*\n[ \t]*){HONORIFIC_PATTERN}?(?!(?i:{ROLE_PATTERN}))(?P<name>{NAME_SEQ})"
+ROLE_BEFORE_NAME_INLINE_RE = re.compile(
+    rf"\b(?i:(?:L['’]?\s*|Il\s+)?(?P<role>{ROLE_PATTERN}))[ \t]*[:\-–,][ \t]*{HONORIFIC_PATTERN}?(?!(?i:{ROLE_PATTERN}))(?P<name>{NAME_SEQ})"
+)
+
+ROLE_BEFORE_NAME_NEWLINE_RE = re.compile(
+    rf"\b(?i:(?:L['’]?\s*|Il\s+)?(?P<role>{ROLE_PATTERN}))[ \t]*\n[ \t]*{HONORIFIC_PATTERN}?(?!(?i:{ROLE_PATTERN}))(?P<name>{NAME_SEQ})"
 )
 
 NAME_BEFORE_ROLE_RE = re.compile(
-    rf"{HONORIFIC_PATTERN}?(?P<name>[A-ZÀÈÉÌÒÙ][a-zà-öø-ÿ'’\-]{{1,20}}(?:[ \t]+(?:(?:d'|di|de|del|della|da|la|lo)[ \t]+)?[A-ZÀÈÉÌÒÙ][a-zà-öø-ÿ'’\-]{{1,20}}){{1,3}})[ \t]*(?:[,–\-|][ \t]*|\n[ \t]*)(?i:(?:L['’]?\s*|Il\s+)?(?P<role>{ROLE_PATTERN}))\b"
+    rf"{HONORIFIC_PATTERN}?(?P<name>[A-ZÀÈÉÌÒÙ][a-zà-öø-ÿ'’\-]{{1,20}}(?:[ \t]+(?:(?:d'|di|de|del|della|da|la|lo)[ \t]+)?[A-ZÀÈÉÌÒÙ][a-zà-öø-ÿ'’\-]{{1,20}}){{1,3}})[ \t]*(?:[,–\-|][ \t]*|\n[ \t]*)\b(?i:(?:L['’]?\s*|Il\s+)?(?P<role>{ROLE_PATTERN}))\b(?![ \t]*:)"
 )
 
 SOA_TABLE_HEADER_RE = re.compile(r"(?i)Titolo\s+nome\s+e\s+cognome\s+Codice\s+Fiscale")
@@ -94,7 +126,14 @@ NON_PERSON_WORDS = frozenset({
     "per", "informazioni", "puntuali", "anche", "proposta", "organo", "pone", "come",
     "obiettivo", "sovrintende", "alla", "produzione", "gli", "amministratori", "delegati",
     "chairman", "general", "manager", "business", "assurance", "registrars", "and", "the",
-    "for", "with",
+    "for", "with", "marketing", "digital", "sales", "comunicazione", "communication",
+    "development", "sviluppo", "vendite", "head", "chief", "officer", "director", "vp",
+    "strategy", "social", "media", "brand", "content", "growth", "team", "staff",
+    "nostro", "nostra", "richiedi", "contatta", "divisione", "area", "settore",
+    "uffici", "stampa", "export", "import", "global", "international", "corporate",
+    "europe", "europa", "italy", "cookie", "menu", "home", "contatti", "chisiamo",
+    "scopri", "leggi", "tutti", "tutte", "maggiori", "dettagli", "commerciali",
+    "piu", "info", "collegio", "sindacale", "provincia", "comune", "regione",
 })
 
 
@@ -109,14 +148,36 @@ def role_priority(role_title: str) -> int:
         return 100
     if "amministratore unico" in low or "titolare" in low or "fondatore" in low:
         return 95
-    if "presidente" in low:
+    if low == "cmo" or "chief marketing" in low:
+        return 92
+    if "marketing director" in low or "direttore marketing" in low or "head of marketing" in low:
         return 90
-    if "legale rappresentante" in low:
+    if "presidente" in low or "legale rappresentante" in low:
         return 90
-    if "direttore generale" in low:
+    if (
+        low == "cco"
+        or "chief commercial" in low
+        or "sales director" in low
+        or "direttore commerciale" in low
+        or "direttore vendite" in low
+        or "head of sales" in low
+        or "vp sales" in low
+        or "responsabile marketing" in low
+        or "marketing manager" in low
+    ):
+        return 85
+    if (
+        "head of digital" in low
+        or "digital marketing" in low
+        or "digital manager" in low
+        or "responsabile digital" in low
+        or "responsabile comunicazione" in low
+    ):
+        return 82
+    if "direttore generale" in low or "responsabile commerciale" in low:
         return 80
-    if "commerciale" in low:
-        return 75
+    if "business development" in low or "sviluppo commerciale" in low:
+        return 78
     if "direttore tecnico" in low:
         return 65
     return 50
@@ -136,6 +197,27 @@ def normalize_role_title(raw: str) -> str:
         "managing director": "Managing Director",
         "chief executive officer": "CEO",
         "ceo": "CEO",
+        "chief marketing officer": "CMO",
+        "cmo": "CMO",
+        "marketing director": "Marketing Director",
+        "direttore marketing": "Direttore Marketing",
+        "head of marketing": "Head of Marketing",
+        "responsabile marketing": "Responsabile Marketing",
+        "marketing manager": "Marketing Manager",
+        "head of digital": "Head of Digital",
+        "digital marketing manager": "Digital Marketing Manager",
+        "digital manager": "Digital Manager",
+        "responsabile digital": "Responsabile Digital",
+        "responsabile comunicazione": "Responsabile Comunicazione",
+        "chief commercial officer": "CCO",
+        "cco": "CCO",
+        "sales director": "Sales Director",
+        "direttore vendite": "Direttore Vendite",
+        "head of sales": "Head of Sales",
+        "vp sales": "VP Sales",
+        "business development manager": "Business Development Manager",
+        "head of business development": "Head of Business Development",
+        "responsabile sviluppo commerciale": "Responsabile Sviluppo Commerciale",
         "titolare": "Titolare",
         "fondatore": "Fondatore",
     }
@@ -290,12 +372,21 @@ def extract_dms_from_text(
     if re.search(r"(?i)timbro\s+della\s+SOA", text):
         return []
 
-    # 2. Generic governance PDF / corporate HTML signature extraction
+    # 2. Generic governance PDF / corporate HTML signature extraction (non-overlapping precedence)
     norm_text = re.sub(r"[ \t]+", " ", text)
     best_by_key: dict[str, dict[str, object]] = {}
+    claimed_spans: list[tuple[int, int]] = []
 
-    for rx in (ROLE_BEFORE_NAME_RE, NAME_BEFORE_ROLE_RE):
+    def _overlaps_claimed(span: tuple[int, int]) -> bool:
+        s0, e0 = span
+        return any(s0 < e1 and s1 < e0 for s1, e1 in claimed_spans)
+
+    for rx in (ROLE_BEFORE_NAME_INLINE_RE, NAME_BEFORE_ROLE_RE, ROLE_BEFORE_NAME_NEWLINE_RE):
         for m in rx.finditer(norm_text):
+            role_span = (m.start("role"), m.end("role"))
+            name_span = (m.start("name"), m.end("name"))
+            if _overlaps_claimed(role_span) or _overlaps_claimed(name_span):
+                continue
             ctx_start = max(0, m.start() - 180)
             ctx_end = min(len(norm_text), m.end() + 180)
             if CERTIFIER_CONTEXT_RE.search(norm_text[ctx_start:ctx_end]):
@@ -305,6 +396,8 @@ def extract_dms_from_text(
             full_name = normalize_person_name(raw_name)
             if not is_valid_person_name(full_name):
                 continue
+            claimed_spans.append(role_span)
+            claimed_spans.append(name_span)
             role_title = normalize_role_title(raw_role)
             prio = role_priority(role_title)
             dm_key = f"{piva}::{_ascii_lower(full_name)}"
@@ -351,17 +444,65 @@ async def fetch_pdf_bytes_capped(
         return b""
 
 
+def html_to_structured_text(raw_html: str) -> str:
+    if not raw_html:
+        return ""
+    cleaned = re.sub(r"(?is)<(script|style|noscript|svg)\b[^>]*>.*?</\1>", " ", raw_html[:800_000])
+    cleaned = re.sub(
+        r"(?i)</?(?:p|div|li|h[1-6]|br|tr|td|th|section|article|header|footer)\b[^>]*>",
+        "\n",
+        cleaned,
+    )
+    cleaned = re.sub(r"(?s)<[^>]+>", " ", cleaned)
+    cleaned = html_lib.unescape(cleaned)
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in cleaned.splitlines()]
+    return "\n".join(ln for ln in lines if ln)
+
+
+def pick_team_subpages(home_html: str, base_url: str, domain: str, limit: int = 2) -> list[str]:
+    scored: list[tuple[int, str]] = []
+    seen: set[str] = {base_url.rstrip("/")}
+    for href in re.findall(r'(?is)<a\b[^>]*href=["\']([^"\']+)["\']', home_html or ""):
+        if href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        full = urljoin(base_url, href.strip())
+        if clean_domain(full) != domain:
+            continue
+        low = full.lower()
+        if any(low.endswith(ext) for ext in BAD_EXT):
+            continue
+        norm = full.rstrip("/")
+        if norm in seen:
+            continue
+        for prio, hint in enumerate(TEAM_SUBPAGE_HINTS):
+            if hint in low:
+                seen.add(norm)
+                scored.append((prio, full))
+                break
+    scored.sort(key=lambda item: item[0])
+    return [u for _, u in scored[:limit]]
+
+
 async def extract_for_company(
     client: httpx.AsyncClient,
     sem: asyncio.Semaphore,
     rec: dict[str, object],
     max_pdf_bytes: int,
-) -> tuple[list[dict[str, object]], int]:
+    include_html: bool = True,
+) -> tuple[list[dict[str, object]], int, int]:
     piva = str(rec["piva"])
     domain = str(rec.get("domain", "") or "")
+    website_url = str(rec.get("website_url", "") or "").strip()
     pdf_urls: list[str] = list(rec.get("pdf_urls", []) or [])[:3]
     found: dict[str, dict[str, object]] = {}
     pdfs_parsed = 0
+    html_pages_parsed = 0
+
+    def _merge(dms: list[dict[str, object]]) -> None:
+        for dm in dms:
+            k = str(dm["dm_key"])
+            if k not in found or int(dm["role_priority"]) > int(found[k]["role_priority"]):
+                found[k] = dm
 
     async with sem:
         for url in pdf_urls:
@@ -372,17 +513,54 @@ async def extract_for_company(
             if not text:
                 continue
             pdfs_parsed += 1
-            for dm in extract_dms_from_text(
-                text,
-                piva=piva,
-                domain=domain,
-                source_type="GOVERNANCE_PDF",
-                source_url=url,
-            ):
-                k = str(dm["dm_key"])
-                if k not in found or int(dm["role_priority"]) > int(found[k]["role_priority"]):
-                    found[k] = dm
-    return list(found.values()), pdfs_parsed
+            _merge(
+                extract_dms_from_text(
+                    text,
+                    piva=piva,
+                    domain=domain,
+                    source_type="GOVERNANCE_PDF",
+                    source_url=url,
+                )
+            )
+
+        if include_html and website_url:
+            if "://" not in website_url:
+                website_url = "https://" + website_url
+            try:
+                r_home = await client.get(website_url, timeout=8.0)
+                if r_home.status_code == 200:
+                    home_html = r_home.text[:800_000]
+                    final_url = str(r_home.url)
+                    site_dom = clean_domain(final_url) or domain
+                    html_pages_parsed += 1
+                    _merge(
+                        extract_dms_from_text(
+                            html_to_structured_text(home_html),
+                            piva=piva,
+                            domain=site_dom,
+                            source_type="CORPORATE_HTML",
+                            source_url=final_url,
+                        )
+                    )
+                    for sub_url in pick_team_subpages(home_html, final_url, site_dom, limit=2):
+                        try:
+                            r_sub = await client.get(sub_url, timeout=8.0)
+                            if r_sub.status_code == 200:
+                                html_pages_parsed += 1
+                                _merge(
+                                    extract_dms_from_text(
+                                        html_to_structured_text(r_sub.text[:600_000]),
+                                        piva=piva,
+                                        domain=site_dom,
+                                        source_type="CORPORATE_HTML",
+                                        source_url=str(r_sub.url),
+                                    )
+                                )
+                        except Exception:
+                            continue
+            except Exception:
+                pass
+    return list(found.values()), pdfs_parsed, html_pages_parsed
 
 
 async def run_extraction_batch(
@@ -390,6 +568,7 @@ async def run_extraction_batch(
     concurrency: int = 10,
     max_pdf_mb: int = 6,
     timeout: float = 12.0,
+    include_html: bool = True,
 ) -> tuple[list[dict[str, object]], dict[str, object]]:
     t0 = time.perf_counter()
     sem = asyncio.Semaphore(concurrency)
@@ -402,25 +581,27 @@ async def run_extraction_batch(
         limits=limits,
     ) as client:
         outcomes = await asyncio.gather(
-            *(extract_for_company(client, sem, rec, max_pdf_bytes) for rec in targets)
+            *(extract_for_company(client, sem, rec, max_pdf_bytes, include_html=include_html) for rec in targets)
         )
 
     raw_dms: list[dict[str, object]] = []
     total_pdfs_parsed = 0
-    for dms, parsed in outcomes:
-        total_pdfs_parsed += parsed
+    total_html_parsed = 0
+    for dms, parsed_pdfs, parsed_html in outcomes:
+        total_pdfs_parsed += parsed_pdfs
+        total_html_parsed += parsed_html
         raw_dms.extend(dms)
 
-    # Cross-company certifier signatory filter: drop non-SOA GOVERNANCE_PDF names appearing in >= 2 distinct P.IVAs
+    # Cross-company filter: drop non-SOA GOVERNANCE_PDF / CORPORATE_HTML names appearing in >= 2 distinct P.IVAs
     name_pivas: dict[str, set[str]] = defaultdict(set)
     for d in raw_dms:
-        if d.get("source_type") == "GOVERNANCE_PDF":
+        if d.get("source_type") in ("GOVERNANCE_PDF", "CORPORATE_HTML"):
             name_pivas[_ascii_lower(str(d["full_name"]))].add(str(d["piva"]))
-    repeated_certifiers = {nm for nm, pivas in name_pivas.items() if len(pivas) >= 2}
+    repeated_junk = {nm for nm, pivas in name_pivas.items() if len(pivas) >= 2}
 
     all_dms = [
         d for d in raw_dms
-        if not (d.get("source_type") == "GOVERNANCE_PDF" and _ascii_lower(str(d["full_name"])) in repeated_certifiers)
+        if not (d.get("source_type") in ("GOVERNANCE_PDF", "CORPORATE_HTML") and _ascii_lower(str(d["full_name"])) in repeated_junk)
     ]
 
     companies_with_dm = len({str(d["piva"]) for d in all_dms})
@@ -431,58 +612,91 @@ async def run_extraction_batch(
     summary = {
         "companies_scanned": n,
         "pdfs_parsed": total_pdfs_parsed,
+        "html_pages_parsed": total_html_parsed,
         "companies_with_dm": companies_with_dm,
         "company_dm_hit_rate_pct": round(100.0 * companies_with_dm / n, 1) if n else 0.0,
         "total_dms_extracted": len(all_dms),
-        "certifier_signatories_filtered": len(raw_dms) - len(all_dms),
+        "repeated_noise_filtered": len(raw_dms) - len(all_dms),
         "by_source_type": dict(source_counts),
-        "top_roles": dict(role_counts.most_common(8)),
+        "top_roles": dict(role_counts.most_common(12)),
         "elapsed_seconds": elapsed,
     }
     return all_dms, summary
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Deterministic Italian B2B Decision Maker PDF Extractor.")
+    parser = argparse.ArgumentParser(description="Deterministic Italian B2B Decision Maker PDF & HTML Extractor.")
     parser.add_argument("--db", required=True, help="SQLite DB path")
     parser.add_argument("--env-file", default="", help="Optional explicit .env file path")
-    parser.add_argument("--limit", type=int, default=100, help="Max companies with governance PDFs to scan")
+    parser.add_argument("--limit", type=int, default=100, help="Max companies to scan")
     parser.add_argument("--concurrency", type=int, default=10, help="Async concurrency")
     parser.add_argument("--max-pdf-mb", type=int, default=6, help="Max PDF download size in MB")
+    parser.add_argument("--pdf-only", action="store_true", help="Only scan governance PDFs (skip HTML team/chi-siamo pages)")
     parser.add_argument("--reextract", action="store_true", help="Re-scan companies already in decision_makers")
     parser.add_argument("--output-report", required=True, help="Aggregate JSON report path (zero raw PII)")
     args = parser.parse_args()
 
     load_local_env(env_file=args.env_file or None, override=bool(args.env_file))
     conn = init_db(Path(args.db))
-    where = [
-        "governance_pdf_urls IS NOT NULL",
-        "governance_pdf_urls <> ''",
-        "governance_pdf_urls <> '[]'",
-        "piva IS NOT NULL",
-        "piva <> ''",
-    ]
-    if not args.reextract:
-        where.append("piva NOT IN (SELECT DISTINCT piva FROM decision_makers)")
-    sql = f"""
-    SELECT piva, domain, governance_pdf_urls
-    FROM site_signals
-    WHERE {' AND '.join(where)}
-    ORDER BY signal_score DESC, domain ASC
-    LIMIT ?
-    """
+    include_html = not args.pdf_only
+
+    if args.pdf_only:
+        where = [
+            "governance_pdf_urls IS NOT NULL",
+            "governance_pdf_urls <> ''",
+            "governance_pdf_urls <> '[]'",
+            "piva IS NOT NULL",
+            "piva <> ''",
+        ]
+        if not args.reextract:
+            where.append("piva NOT IN (SELECT DISTINCT piva FROM decision_makers)")
+        sql = f"""
+        SELECT piva, domain, '' AS website_url, governance_pdf_urls
+        FROM site_signals
+        WHERE {' AND '.join(where)}
+        ORDER BY signal_score DESC, domain ASC
+        LIMIT ?
+        """
+    else:
+        where = [
+            "s.reachable = 1",
+            "s.piva IS NOT NULL",
+            "s.piva <> ''",
+            "c.website_url IS NOT NULL",
+            "c.website_url <> ''",
+        ]
+        if not args.reextract:
+            where.append("s.piva NOT IN (SELECT DISTINCT piva FROM decision_makers)")
+        sql = f"""
+        SELECT s.piva, s.domain, c.website_url, s.governance_pdf_urls
+        FROM site_signals s
+        JOIN companies c ON c.piva = s.piva
+        WHERE {' AND '.join(where)}
+        ORDER BY s.signal_score DESC, c.estimated_min_eur DESC
+        LIMIT ?
+        """
+
     rows = conn.execute(sql, (args.limit,)).fetchall()
     targets: list[dict[str, object]] = []
-    for piva, domain, raw_pdfs in rows:
+    for piva, domain, website_url, raw_pdfs in rows:
         try:
-            pdfs = json.loads(raw_pdfs)
+            pdfs = json.loads(raw_pdfs) if raw_pdfs else []
         except Exception:
             pdfs = []
-        if isinstance(pdfs, list) and pdfs:
-            targets.append({"piva": piva, "domain": domain or "", "pdf_urls": pdfs})
+        targets.append({
+            "piva": piva,
+            "domain": domain or "",
+            "website_url": website_url or "",
+            "pdf_urls": pdfs if isinstance(pdfs, list) else [],
+        })
 
     dms, summary = asyncio.run(
-        run_extraction_batch(targets, concurrency=args.concurrency, max_pdf_mb=args.max_pdf_mb)
+        run_extraction_batch(
+            targets,
+            concurrency=args.concurrency,
+            max_pdf_mb=args.max_pdf_mb,
+            include_html=include_html,
+        )
     )
     upserted = upsert_decision_makers(conn, dms)
     conn.close()
