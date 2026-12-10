@@ -1,0 +1,11 @@
+piva,company_name,province_code,region,sector_cluster,ateco_2025,soa_categories,max_soa_classifica,website_url
+00000000001,TermoTest Italia S.r.l.,IT-MI,Lombardia,S1_HVAC_MEP,43.22,OG11;OS28,IV,https://termotest.example.invalid
+00000000002,IdroCatalogo Nord S.p.A.,IT-BG,Lombardia,S2_Catalog_Wholesale,46.84,, ,https://idrocatalogo.example.invalid
+00000000003,MeccaPrecisa Emilia S.r.l.,IT-BO,Emilia-Romagna,S4_Metal_Electrical,25.62,OS18-A,III-BIS,https://meccaprecisa.example.invalid
+00000000004,ClimaImpianti Veneto S.r.l.,IT-PD,Veneto,S1_HVAC_MEP,43.22,OS28;OS3,V,https://climaimpianti.example.invalid
+00000000005,QuadriElettrici Piemonte S.p.A.,IT-TO,Piemonte,S4_Metal_Electrical,27.12,OS30;OG10,VI,https://quadrielettrici.example.invalid
+00000000006,Compressori Industriali Lazio S.r.l.,IT-RM,Lazio,S3_Machinery_OEM,28.29,OS14,IV-BIS,https://compressori.example.invalid
+00000000007,AcquaDepurazione Toscana S.r.l.,IT-FI,Toscana,S3_Machinery_OEM,33.12,OS22,IV,https://acquadepurazione.example.invalid
+00000000008,Forniture Tecniche Brescia S.r.l.,IT-BS,Lombardia,S2_Catalog_Wholesale,46.86,, ,https://fornituretecniche.example.invalid
+00000000009,Ingegneria Industriale Verona S.r.l.,IT-VR,Veneto,S5_Tech_Engineering,71.12,OG11,V,https://ingegneriaverona.example.invalid
+00000000010,Elevatori Industriali Monza S.r.l.,IT-MB,Lombardia,S3_Machinery_OEM,33.20,OS4,III-BIS,https://elevatori.example.invalid
