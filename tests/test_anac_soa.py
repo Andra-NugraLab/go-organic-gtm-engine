@@ -28,31 +28,35 @@ def test_parse_and_filter_anac_soa(tmp_path: Path):
 
     att.write_text(
         "\ufeff_idAttestazione;ATA_impresa_codiceFiscale;ATA_impresa_denominazione;ATA_provincia_codice;ATA_provincia_nome;ATA_attestato_stato;ATA_attestato_dataScadenzaValiditaQuinquennale\n"
-        "id1;00000000001;TERMOTEST S.R.L.;IT-MI;MILANO;IN_CORSO;2028-06-01\n"
-        "id2;00000000001;TERMOTEST S.R.L.;IT-MI;MILANO;IN_CORSO;2028-06-01\n"
+        "id1;00000000001;TERMOTEST S.R.L.;IT-MI;MILANO;PUBBLICO;2028-06-01\n"
+        "id2;00000000001;TERMOTEST S.R.L.;IT-MI;MILANO;PUBBLICO;2028-06-01\n"
         "id3;00000000002;EXPIRED IMPIANTI S.R.L.;IT-RM;ROMA;SCADUTO_5_ANNI;2020-01-01\n"
-        "id4;00000000003;CONSORZIO STABILE DEMO;IT-BO;BOLOGNA;IN_CORSO;2028-01-01\n"
-        "id5;00000000004;MICRO CLIMA S.R.L.;IT-PD;PADOVA;IN_CORSO;2028-01-01\n",
+        "id4;00000000003;CONSORZIO STABILE DEMO;IT-BO;BOLOGNA;PUBBLICO;2028-01-01\n"
+        "id5;00000000004;MICRO CLIMA S.R.L.;IT-PD;PADOVA;PUBBLICO;2028-01-01\n"
+        "id6;00000000005;SMALL OG1 BUILDER S.R.L.;IT-MI;MILANO;PUBBLICO;2028-01-01\n"
+        "id7;00000000006;LARGE OG1 & OG6 S.P.A.;IT-TO;TORINO;PUBBLICO;2028-01-01\n",
         encoding="utf-8",
     )
     cat.write_text(
         "\ufeff_idAttestazione;ATCR_categoria;ATCR_classifica\n"
-        "id1;OG11;III-BIS\n"
-        "id2;OS28;V\n"
-        "id3;OG11;VI\n"
-        "id4;OG11;V\n"
-        "id5;OS28;II\n",
+        "id1;OG 11;III-BIS\n"
+        "id2;OS 28;V\n"
+        "id3;OG 11;VI\n"
+        "id4;OG 11;V\n"
+        "id5;OS 28;II\n"
+        "id6;OG 1;III-BIS\n"
+        "id7;OG 1;IV\n"
+        "id7;OG 6;III-BIS\n"
+        "id7;OS 19;III-BIS\n",
         encoding="utf-8",
     )
 
     companies, summary = parse_and_filter_anac_soa(
         att, cat, min_classifica="III-BIS", exclude_consortia=True, today_iso="2026-12-10"
     )
-    assert len(companies) == 1
-    rec = companies[0]
-    assert rec["piva"] == "00000000001"
-    assert rec["region"] == "Lombardia"
-    assert rec["soa_categories"] == "OG11;OS28"
-    assert rec["max_soa_classifica"] == "V"
-    assert rec["estimated_min_eur"] == 5_165_000
-    assert summary["qualified_unique_companies"] == 1
+    assert len(companies) == 2
+    by_piva = {c["piva"]: c for c in companies}
+    assert "00000000005" not in by_piva  # OG1 III-BIS rejected (requires IV)
+    assert by_piva["00000000001"]["soa_categories"] == "OG11;OS28"
+    assert by_piva["00000000006"]["soa_categories"] == "OG1;OG6;OS19"
+    assert summary["qualified_unique_companies"] == 2

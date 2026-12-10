@@ -21,6 +21,7 @@ import httpx
 from go_organic_gtm.config import (
     ANAC_ATTESTATO_URL,
     ANAC_CATEGORIE_URL,
+    CATEGORY_MIN_CLASSIFICA_DEFAULT,
     PROVINCE_TO_REGION,
     SOA_CLASSIFICA_EUR,
     SOA_CLASSIFICA_RANK,
@@ -101,9 +102,14 @@ def parse_and_filter_anac_soa(
     min_classifica: str = "III-BIS",
     exclude_consortia: bool = True,
     today_iso: str | None = None,
+    category_min_classifica: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, object]], dict[str, object]]:
     today = today_iso or date.today().isoformat()
-    min_rank = SOA_CLASSIFICA_RANK[min_classifica.upper()]
+    default_min_rank = SOA_CLASSIFICA_RANK[min_classifica.upper()]
+    cat_overrides = {
+        k.upper(): SOA_CLASSIFICA_RANK[v.upper()]
+        for k, v in (category_min_classifica if category_min_classifica is not None else CATEGORY_MIN_CLASSIFICA_DEFAULT).items()
+    }
 
     stato_counts: Counter[str] = Counter()
     active_attestations: dict[str, dict[str, object]] = {}
@@ -155,7 +161,8 @@ def parse_and_filter_anac_soa(
             if cat not in TARGET_SOA_CATEGORIES:
                 continue
             rank = SOA_CLASSIFICA_RANK.get(cls, 0)
-            if rank < min_rank:
+            req_rank = cat_overrides.get(cat, default_min_rank)
+            if rank < req_rank:
                 continue
             if exclude_consortia and att["is_consortium"]:
                 continue
@@ -233,14 +240,19 @@ def main() -> None:
     parser.add_argument("--data-dir", required=True, help="Private runtime data directory")
     parser.add_argument("--db", required=True, help="SQLite DB output path")
     parser.add_argument("--report", required=True, help="Summary JSON report path")
-    parser.add_argument("--min-classifica", default="III-BIS", help="Minimum SOA classifica (default III-BIS)")
+    parser.add_argument("--min-classifica", default="III-BIS", help="Default minimum SOA classifica (default III-BIS)")
+    parser.add_argument("--og1-min-classifica", default="IV", help="Minimum classifica for OG1 (default IV / EUR 2.58M)")
     parser.add_argument("--force-download", action="store_true", help="Re-download CSVs even if cached")
     args = parser.parse_args()
 
     raw_dir = Path(args.data_dir) / "raw" / "anac_soa"
     att_csv, cat_csv = download_anac_soa_csvs(raw_dir, force=args.force_download)
     companies, summary = parse_and_filter_anac_soa(
-        att_csv, cat_csv, min_classifica=args.min_classifica, exclude_consortia=True
+        att_csv,
+        cat_csv,
+        min_classifica=args.min_classifica,
+        exclude_consortia=True,
+        category_min_classifica={"OG1": args.og1_min_classifica},
     )
 
     conn = init_db(Path(args.db))

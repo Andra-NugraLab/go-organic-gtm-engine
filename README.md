@@ -23,21 +23,36 @@ uv run pytest -q
 
 ## Modules
 
-- `src/go_organic_gtm/config.py` — Official **ATECO 2025** 5-cluster taxonomy (with ATECO 2007 legacy mapping), ANAC SOA categories/classifiche, and Italian PEC blocklist.
+- `src/go_organic_gtm/config.py` — Official **ATECO 2025** 5-cluster taxonomy (with ATECO 2007 legacy mapping), ANAC SOA categories/classifiche (`OG1 >= IV`, `OG6`, `OS19`, `OG11`, `OS28`, `OS30`, etc.), and Italian PEC blocklist.
 - `src/go_organic_gtm/ingest/anac_soa.py` — Streaming ingester for official Italian government **ANAC `Attestazioni SOA v2`** CSVs (`dati.anticorruzione.it`), deduplicating active companies by 11-digit `P.IVA`.
+- `src/go_organic_gtm/ingest/legacy_crm.py` — Audits and merges legacy CRM accounts + recoverable backlog into SQLite with strict `P.IVA` deduplication and insolvency/multinational filtering.
+- `src/go_organic_gtm/ingest/pmi_innovative.py` — Official Italian `PMI Innovative` open-data ZIP/CSV parser (`startup.registroimprese.it`).
+- `src/go_organic_gtm/enrich/website_resolver.py` — Resumable, checkpointed Italian website resolver (Tier 1 zero-cost async DNS + deterministic slug probing + Art. 2250 c.c. `P.IVA` footer verification; optional Tier 2 `SERPER_API_KEY` / `BRAVE_API_KEY` hook).
 - `src/go_organic_gtm/enrich/async_crawler.py` — `asyncio` + `httpx` crawler with Cloudflare XOR email decoding, JSON-LD extraction, Italian mobile/landline phone parsing, Art. 2250 c.c. footer `P.IVA` verification, governance PDF discovery, and SEO/AI Search signal detection.
 - `src/go_organic_gtm/enrich/signal_scorer.py` — Pydantic v2 validator replicating Claygent's 7-field output contract (12-month freshness gate + banned jargon filter) and deterministic 0–100 weighted opportunity scoring.
 - `src/go_organic_gtm/guardrails/deliverability.py` — Italian PEC hard blocker, pre-send suppression gate, and Google DoH DNS (`MX`/`SPF`/`DMARC`/`DKIM`) auditor.
 
+## Resumable Batch CLI (Codex / Worker Friendly)
+
+```bash
+# Resolve next 500 pending websites in Lombardia (zero-cost Tier 1; auto-checkpoints to SQLite)
+uv run python -m go_organic_gtm.enrich.website_resolver \
+  --db ../data/gtm_tam_v2.db --region Lombardia --limit 500 --concurrency 20 \
+  --output-report ../data/reports/website_resolver_batch.json
+```
+
 ## Benchmarks (Aggregate · Zero PII)
 
-### 1. Zero-Cost Official ANAC `Attestazioni SOA v2` Ingestion (All-Italy)
+### 1. Zero-Cost Official ANAC `Attestazioni SOA v2` Ingestion (All-Italy, Expanded)
 - **Raw records streamed:** `482,087` attestations + `1,809,044` category rows (`dati.anticorruzione.it`)
-- **Qualified unique active B2B companies (`>= Classifica III-BIS` / `>= €1.5M`, consortia excluded, deduplicated by 11-digit `P.IVA`):** **`4,628`** (`3,603` S.r.l., `621` S.p.A.)
-- **Cluster split:** `3,172` `S1_HVAC_MEP` · `1,041` `S4_Metal_Electrical` · `415` `S3_Machinery_OEM`
-- **Top regions:** Lombardia (`775`), Lazio (`605`), Campania (`569`), Veneto (`396`), Puglia (`328`), Sicilia (`311`), Piemonte (`292`), Emilia-Romagna (`224`)
+- **Qualified unique active B2B companies (`OG1 >= IV`, all other target categories `>= III-BIS`, consortia excluded, deduplicated by 11-digit `P.IVA`):** **`11,657`** (`9,581` S.r.l., `886` S.p.A.)
+- **Combined with deduplicated legacy CRM & recovered B2B backlog:** **`12,384` unique active companies** (`€0` data cost)
 
-### 2. Async Italian Site Crawler (`sellbird v2`, `concurrency=15`)
+### 2. Tier 1 Website Resolver Pilot (`50` Lombardia Companies · `€0`, No Search API)
+- **Speed:** `50` companies in **`32.38s`** (`1.54 companies/sec`, ~5.4 min per 500-company batch)
+- **Hit rate (Tier 1 slug + DNS + Art. 2250 c.c. P.IVA check):** **`58.0%`** (`10` `PIVA_VERIFIED` + `19` `CANDIDATE_NAME_MATCH`, `21` queued for optional Tier 2 search API)
+
+### 3. Async Italian Site Crawler (`sellbird v2`, `concurrency=15`)
 - **100 real Italian B2B domains crawled in `63.14s`** (`1.58 domains/sec`, projected **~52.7 min** for 5,000 domains at `€0` cost)
 - **Reachability:** `92.0%` (`92/100` HTTP 200)
 - **Extraction yield (of reachable):** `76.1%` non-PEC email (`70/92`), `69.6%` Italian phone (`64/92`), `55.4%` Art. 2250 c.c. footer `P.IVA` (`51/92`), `34.8%` governance/SOA/ISO PDFs (`32/92`), `53.3%` missing JSON-LD schema (`49/92`)

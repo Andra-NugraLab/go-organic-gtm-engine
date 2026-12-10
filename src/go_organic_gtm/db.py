@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS companies (
     company_email TEXT,
     company_phone TEXT,
     phone_type TEXT,
+    website_resolution_status TEXT NOT NULL DEFAULT 'PENDING',
+    website_match_confidence TEXT DEFAULT '',
     source TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -68,6 +70,12 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path))
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.executescript(SCHEMA_SQL)
+    # Safe idempotent migration for existing DBs
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(companies)").fetchall()}
+    if "website_resolution_status" not in cols:
+        conn.execute("ALTER TABLE companies ADD COLUMN website_resolution_status TEXT NOT NULL DEFAULT 'PENDING'")
+    if "website_match_confidence" not in cols:
+        conn.execute("ALTER TABLE companies ADD COLUMN website_match_confidence TEXT DEFAULT ''")
     conn.commit()
     return conn
 
@@ -76,6 +84,8 @@ def upsert_companies(conn: sqlite3.Connection, records: Iterable[dict[str, objec
     now = utc_now_iso()
     rows = []
     for r in records:
+        w = str(r.get("website_url", "") or "").strip()
+        default_res_status = "LEGACY_VERIFIED" if w else "PENDING"
         rows.append(
             (
                 r["piva"],
@@ -90,11 +100,13 @@ def upsert_companies(conn: sqlite3.Connection, records: Iterable[dict[str, objec
                 r.get("soa_categories", ""),
                 r.get("max_soa_classifica", ""),
                 int(r.get("estimated_min_eur", 0) or 0),
-                r.get("website_url", ""),
+                w,
                 r.get("domain", ""),
                 r.get("company_email", ""),
                 r.get("company_phone", ""),
                 r.get("phone_type", ""),
+                r.get("website_resolution_status", default_res_status),
+                r.get("website_match_confidence", ""),
                 r.get("source", "anac_soa_v2"),
                 now,
                 now,
@@ -105,21 +117,61 @@ def upsert_companies(conn: sqlite3.Connection, records: Iterable[dict[str, objec
         piva, company_name, legal_form, is_consortium, province_code, province_name,
         region, sector_cluster, ateco_2025, soa_categories, max_soa_classifica,
         estimated_min_eur, website_url, domain, company_email, company_phone,
-        phone_type, source, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        phone_type, website_resolution_status, website_match_confidence,
+        source, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(piva) DO UPDATE SET
-        company_name=excluded.company_name,
-        legal_form=excluded.legal_form,
-        is_consortium=excluded.is_consortium,
-        province_code=excluded.province_code,
-        province_name=excluded.province_name,
-        region=excluded.region,
-        sector_cluster=excluded.sector_cluster,
-        soa_categories=excluded.soa_categories,
-        max_soa_classifica=excluded.max_soa_classifica,
-        estimated_min_eur=excluded.estimated_min_eur,
-        source=excluded.source,
+        company_name=COALESCE(NULLIF(excluded.company_name, ''), companies.company_name),
+        legal_form=COALESCE(NULLIF(excluded.legal_form, ''), companies.legal_form),
+        province_code=COALESCE(NULLIF(excluded.province_code, ''), companies.province_code),
+        province_name=COALESCE(NULLIF(excluded.province_name, ''), companies.province_name),
+        region=COALESCE(NULLIF(excluded.region, ''), companies.region),
+        sector_cluster=COALESCE(NULLIF(excluded.sector_cluster, ''), companies.sector_cluster),
+        ateco_2025=COALESCE(NULLIF(excluded.ateco_2025, ''), companies.ateco_2025),
+        soa_categories=COALESCE(NULLIF(excluded.soa_categories, ''), companies.soa_categories),
+        max_soa_classifica=COALESCE(NULLIF(excluded.max_soa_classifica, ''), companies.max_soa_classifica),
+        estimated_min_eur=MAX(excluded.estimated_min_eur, companies.estimated_min_eur),
+        website_url=COALESCE(NULLIF(excluded.website_url, ''), companies.website_url),
+        domain=COALESCE(NULLIF(excluded.domain, ''), companies.domain),
+        company_email=COALESCE(NULLIF(excluded.company_email, ''), companies.company_email),
+        company_phone=COALESCE(NULLIF(excluded.company_phone, ''), companies.company_phone),
+        phone_type=COALESCE(NULLIF(excluded.phone_type, ''), companies.phone_type),
+        website_resolution_status=CASE
+            WHEN NULLIF(excluded.website_url, '') IS NOT NULL THEN excluded.website_resolution_status
+            ELSE companies.website_resolution_status
+        END,
+        website_match_confidence=COALESCE(NULLIF(excluded.website_match_confidence, ''), companies.website_match_confidence),
         updated_at=excluded.updated_at
+    """
+    with conn:
+        conn.executemany(sql, rows)
+    return len(rows)
+
+
+def update_website_resolution(
+    conn: sqlite3.Connection,
+    updates: Iterable[dict[str, str]],
+) -> int:
+    now = utc_now_iso()
+    rows = [
+        (
+            u.get("website_url", ""),
+            u.get("domain", ""),
+            u["website_resolution_status"],
+            u.get("website_match_confidence", ""),
+            now,
+            u["piva"],
+        )
+        for u in updates
+    ]
+    sql = """
+    UPDATE companies
+    SET website_url = COALESCE(NULLIF(?, ''), website_url),
+        domain = COALESCE(NULLIF(?, ''), domain),
+        website_resolution_status = ?,
+        website_match_confidence = ?,
+        updated_at = ?
+    WHERE piva = ?
     """
     with conn:
         conn.executemany(sql, rows)

@@ -48,12 +48,20 @@ TARGET_SOA_CATEGORIES: dict[str, str] = {
     "OS3": "S1_HVAC_MEP",
     "OS30": "S1_HVAC_MEP",
     "OG9": "S1_HVAC_MEP",
+    "OG6": "S1_HVAC_MEP",
+    "OS19": "S1_HVAC_MEP",
+    "OG1": "S1_HVAC_MEP",
     "OG10": "S4_Metal_Electrical",
     "OS22": "S3_Machinery_OEM",
     "OS14": "S3_Machinery_OEM",
     "OS4": "S3_Machinery_OEM",
     "OS18-A": "S4_Metal_Electrical",
     "OS18-B": "S4_Metal_Electrical",
+}
+
+# Per-category minimum classifica overrides (OG1 >= IV / EUR 2.58M for higher B2B fit)
+CATEGORY_MIN_CLASSIFICA_DEFAULT: dict[str, str] = {
+    "OG1": "IV",
 }
 
 # Italian SOA Classifica order & statutory EUR thresholds (D.Lgs. 36/2023 Allegato II.12)
