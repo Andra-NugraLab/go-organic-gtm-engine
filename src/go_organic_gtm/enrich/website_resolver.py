@@ -57,7 +57,8 @@ DIRECTORY_DOMAINS = frozenset({
     "icribis.com", "visura.it", "tuttoimpresa.it", "infoimprese.it", "google.com",
     "wikipedia.org", "youtube.com", "rome2rio.com", "highergov.com", "infobel.com",
     "grabjobs.co", "industrychemistry.com", "unina.it", "indeed.com", "glassdoor.it",
-    "glassdoor.com", "infojobs.it",
+    "glassdoor.com", "infojobs.it", "finalscout.com", "rocketreach.co", "zoominfo.com",
+    "lusha.com", "apollo.io", "signalhire.com",
 })
 
 PARKED_OR_REDIRECT_DOMAINS = frozenset({

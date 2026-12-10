@@ -103,9 +103,20 @@ CERTIFIER_CONTEXT_RE = re.compile(
     r"timbro\s+della\s+soa|apave|icmq|intertek|perry\s+johnson|\bpjr\b|business\s+assurance|"
     r"\bdnv\b|bureau\s+veritas|\bt[uü]v\b|\brina\b|\bsgs\b|dekra|lrqa|kiwa|certiquality|"
     r"accredia|lead\s+auditor|anac\s+guidelines|chairman\s+and\s+general\s+manager|"
-    r"general\s+manager|sorveglianza\s+1",
+    r"general\s+manager|sorveglianza\s+1|dimitto",
     re.I,
 )
+
+KNOWN_CERTIFIER_SIGNATORIES = frozenset({
+    "lorenzo orsenigo",
+    "urbano strada",
+    "carmine cerruti",
+    "terry boboige",
+    "calin moldovean",
+    "mike tims",
+    "marialuisa zaccagnino",
+    "felix muller",
+})
 
 NAME_PARTICLES = frozenset({"di", "de", "del", "della", "delle", "dei", "degli", "da", "la", "lo"})
 
@@ -134,6 +145,7 @@ NON_PERSON_WORDS = frozenset({
     "europe", "europa", "italy", "cookie", "menu", "home", "contatti", "chisiamo",
     "scopri", "leggi", "tutti", "tutte", "maggiori", "dettagli", "commerciali",
     "piu", "info", "collegio", "sindacale", "provincia", "comune", "regione",
+    "ccnl", "contratto", "collettivo", "nazionale", "sindaco",
 })
 
 
@@ -394,7 +406,7 @@ def extract_dms_from_text(
             raw_name = m.group("name")
             raw_role = m.group("role")
             full_name = normalize_person_name(raw_name)
-            if not is_valid_person_name(full_name):
+            if not is_valid_person_name(full_name) or _ascii_lower(full_name) in KNOWN_CERTIFIER_SIGNATORIES:
                 continue
             claimed_spans.append(role_span)
             claimed_spans.append(name_span)
