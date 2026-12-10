@@ -43,10 +43,10 @@ uv run python -m go_organic_gtm.enrich.website_resolver \
 
 ## Benchmarks (Aggregate · Zero PII)
 
-### 1. Zero-Cost Official ANAC `Attestazioni SOA v2` Ingestion (All-Italy, Expanded)
-- **Raw records streamed:** `482,087` attestations + `1,809,044` category rows (`dati.anticorruzione.it`)
-- **Qualified unique active B2B companies (`OG1 >= IV`, all other target categories `>= III-BIS`, consortia excluded, deduplicated by 11-digit `P.IVA`):** **`11,657`** (`9,581` S.r.l., `886` S.p.A.)
-- **Combined with deduplicated legacy CRM & recovered B2B backlog:** **`12,384` unique active companies** (`€0` data cost)
+### 1. Zero-Cost Official Italian Open-Data Ingestion (All-Italy)
+- **ANAC `Attestazioni SOA v2` (`dati.anticorruzione.it`):** `482,087` attestations + `1,809,044` category rows streamed → **`11,657`** unique active B2B companies (`OG1 >= IV`, all other target categories `>= III-BIS`, consortia excluded, deduplicated by 11-digit `P.IVA`).
+- **InfoCamere `PMI Innovative` (`startup.registroimprese.it`):** `3,317` innovative SMEs parsed → **`134`** high-fit B2B SMEs (`>= €1M` `classe val.prod. D–H`, **97.0% with official websites**), adding `S3_Machinery_OEM` (`64`) and `S5_Tech_Engineering` (`38`).
+- **Combined deduplicated master SQLite pool (incl. legacy CRM & recovered backlog):** **`12,506` unique active Italian B2B companies** (`€0` data cost).
 
 ### 2. Tier 1 Website Resolver Pilot (`50` Lombardia Companies · `€0`, No Search API)
 - **Speed:** `50` companies in **`32.38s`** (`1.54 companies/sec`, ~5.4 min per 500-company batch)
