@@ -120,6 +120,7 @@ KNOWN_CERTIFIER_SIGNATORIES = frozenset({
     "werner paar",
     "giovanni zanvettor",
     "markus bleher",
+    "pedro castro alves",
 })
 
 NAME_PARTICLES = frozenset({"di", "de", "del", "della", "delle", "dei", "degli", "da", "la", "lo"})
