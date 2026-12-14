@@ -107,6 +107,11 @@ CERTIFIER_CONTEXT_RE = re.compile(
     re.I,
 )
 
+PLACEHOLDER_CONTEXT_RE = re.compile(
+    r"lorem\s+ipsum|habitant\s+morbi|jane\s+smith|john\s+doe",
+    re.I,
+)
+
 KNOWN_CERTIFIER_SIGNATORIES = frozenset({
     "lorenzo orsenigo",
     "urbano strada",
@@ -152,7 +157,7 @@ NON_PERSON_WORDS = frozenset({
     "piu", "info", "collegio", "sindacale", "provincia", "comune", "regione",
     "ccnl", "contratto", "collettivo", "nazionale", "sindaco",
     "relazioni", "esterne", "ingegnere", "meccanico", "assessment", "q-aid", "holding",
-    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica",
+    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance",
 })
 
 
@@ -408,7 +413,8 @@ def extract_dms_from_text(
                 continue
             ctx_start = max(0, m.start() - 180)
             ctx_end = min(len(norm_text), m.end() + 180)
-            if CERTIFIER_CONTEXT_RE.search(norm_text[ctx_start:ctx_end]):
+            ctx_window = norm_text[ctx_start:ctx_end]
+            if CERTIFIER_CONTEXT_RE.search(ctx_window) or PLACEHOLDER_CONTEXT_RE.search(ctx_window):
                 continue
             raw_name = m.group("name")
             raw_role = m.group("role")
