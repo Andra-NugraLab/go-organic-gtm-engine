@@ -116,6 +116,8 @@ KNOWN_CERTIFIER_SIGNATORIES = frozenset({
     "mike tims",
     "marialuisa zaccagnino",
     "felix muller",
+    "christoph mondl",
+    "werner paar",
 })
 
 NAME_PARTICLES = frozenset({"di", "de", "del", "della", "delle", "dei", "degli", "da", "la", "lo"})
@@ -146,6 +148,7 @@ NON_PERSON_WORDS = frozenset({
     "scopri", "leggi", "tutti", "tutte", "maggiori", "dettagli", "commerciali",
     "piu", "info", "collegio", "sindacale", "provincia", "comune", "regione",
     "ccnl", "contratto", "collettivo", "nazionale", "sindaco",
+    "relazioni", "esterne", "ingegnere", "meccanico",
 })
 
 
