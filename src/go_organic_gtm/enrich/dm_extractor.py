@@ -103,7 +103,7 @@ CERTIFIER_CONTEXT_RE = re.compile(
     r"timbro\s+della\s+soa|apave|icmq|intertek|perry\s+johnson|\bpjr\b|business\s+assurance|"
     r"\bdnv\b|bureau\s+veritas|\bt[uü]v\b|\brina\b|\bsgs\b|dekra|lrqa|kiwa|certiquality|"
     r"accredia|lead\s+auditor|anac\s+guidelines|chairman\s+and\s+general\s+manager|"
-    r"general\s+manager|sorveglianza\s+1|dimitto|q-aid",
+    r"general\s+manager|sorveglianza\s+1|dimitto|q-aid|iis\s+cert",
     re.I,
 )
 
@@ -152,7 +152,7 @@ NON_PERSON_WORDS = frozenset({
     "piu", "info", "collegio", "sindacale", "provincia", "comune", "regione",
     "ccnl", "contratto", "collettivo", "nazionale", "sindaco",
     "relazioni", "esterne", "ingegnere", "meccanico", "assessment", "q-aid", "holding",
-    "perito", "ind", "project", "energia", "enel", "group", "con",
+    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica",
 })
 
 

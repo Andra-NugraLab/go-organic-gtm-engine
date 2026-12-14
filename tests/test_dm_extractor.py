@@ -63,6 +63,8 @@ def test_false_positive_heading_rejection_and_dedup():
     assert is_valid_person_name("Politica Qualita") is False
     assert is_valid_person_name("Alpha Group") is False
     assert is_valid_person_name("Mario Con") is False
+    assert is_valid_person_name("Iis Cert") is False
+    assert is_valid_person_name("Siderurgica Alfa") is False
     assert is_valid_person_name("Mario Rossi") is True
 
 

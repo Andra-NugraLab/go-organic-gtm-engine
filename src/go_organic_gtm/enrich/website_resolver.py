@@ -69,6 +69,11 @@ PARKED_OR_REDIRECT_DOMAINS = frozenset({
     "blogspot.com", "wixsite.com",
 })
 
+BLOCKED_PORTAL_DOMAIN_RE = re.compile(
+    r"(?:^|\.)(?:[a-z0-9-]+today\.it|(?:provincia|comune|regione)\.[a-z0-9-]+\.it|[a-z0-9-]+\.gov\.it)$",
+    re.I,
+)
+
 PARKING_HTML_RE = re.compile(
     r"(?:domain\s+is\s+for\s+sale|buy\s+this\s+domain|questo\s+dominio\s+(?:e|è)\s+in\s+vendita|"
     r"dominio\s+parcheggiato|parked\s+(?:free|domain)|make\s+an\s+offer\s+on\s+this\s+domain|"
@@ -158,6 +163,8 @@ def is_directory_domain(domain: str) -> bool:
 def is_parked_or_blocked_domain(domain: str) -> bool:
     d = (domain or "").lower().lstrip("www.")
     if not d:
+        return True
+    if BLOCKED_PORTAL_DOMAIN_RE.search(d):
         return True
     return is_directory_domain(d) or any(
         d == bad or d.endswith("." + bad) for bad in PARKED_OR_REDIRECT_DOMAINS
