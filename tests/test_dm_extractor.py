@@ -66,6 +66,8 @@ def test_false_positive_heading_rejection_and_dedup():
     assert is_valid_person_name("Iis Cert") is False
     assert is_valid_person_name("Siderurgica Alfa") is False
     assert is_valid_person_name("Ance Alfa") is False
+    assert is_valid_person_name("Md Telco") is False
+    assert is_valid_person_name("Mario Consigliere") is False
     assert is_valid_person_name("Mario Rossi") is True
 
 
@@ -169,6 +171,7 @@ def test_lowercase_prose_and_certifier_signatures_rejected():
     Calin Moldovean Presidente, Business Assurance Intertek Italia S.p.A.
     Terry Boboige, Presidente Perry Johnson Registrars, Inc. (PJR)
     habitant morbi tristique Alex Demo CEO Demo Corp
+    Scadenza 2029-05-28 Alex Signatory Managing Director The use and the validity of this certificate
     """
     dms = extract_dms_from_text(
         text,
