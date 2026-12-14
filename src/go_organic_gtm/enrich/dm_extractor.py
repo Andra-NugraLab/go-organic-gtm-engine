@@ -152,7 +152,7 @@ NON_PERSON_WORDS = frozenset({
     "piu", "info", "collegio", "sindacale", "provincia", "comune", "regione",
     "ccnl", "contratto", "collettivo", "nazionale", "sindaco",
     "relazioni", "esterne", "ingegnere", "meccanico", "assessment", "q-aid", "holding",
-    "perito", "ind", "project", "energia", "enel",
+    "perito", "ind", "project", "energia", "enel", "group", "con",
 })
 
 

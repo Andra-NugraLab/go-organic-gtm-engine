@@ -61,6 +61,8 @@ def test_false_positive_heading_rejection_and_dedup():
     assert dms[0]["role_title"] == "Amministratore Delegato"
     assert dms[0]["role_priority"] == 100
     assert is_valid_person_name("Politica Qualita") is False
+    assert is_valid_person_name("Alpha Group") is False
+    assert is_valid_person_name("Mario Con") is False
     assert is_valid_person_name("Mario Rossi") is True
 
 
