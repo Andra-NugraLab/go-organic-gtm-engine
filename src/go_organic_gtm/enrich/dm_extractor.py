@@ -103,7 +103,7 @@ CERTIFIER_CONTEXT_RE = re.compile(
     r"timbro\s+della\s+soa|apave|icmq|intertek|perry\s+johnson|\bpjr\b|business\s+assurance|"
     r"\bdnv\b|bureau\s+veritas|\bt[uü]v\b|\brina\b|\bsgs\b|dekra|lrqa|kiwa|certiquality|"
     r"accredia|lead\s+auditor|anac\s+guidelines|chairman\s+and\s+general\s+manager|"
-    r"general\s+manager|sorveglianza\s+1|dimitto|q-aid|iis\s+cert|the\s+use\s+and\s+the\s+validity",
+    r"general\s+manager|sorveglianza\s+1|dimitto|q-aid|iis\s+cert|the\s+use\s+and\s+the\s+validity|iqnet|aenor|afnor|quality\s+italia",
     re.I,
 )
 
@@ -127,6 +127,7 @@ KNOWN_CERTIFIER_SIGNATORIES = frozenset({
     "markus bleher",
     "pedro castro alves",
     "andre sant",
+    "bruno de simone",
 })
 
 NAME_PARTICLES = frozenset({"di", "de", "del", "della", "delle", "dei", "degli", "da", "la", "lo"})
@@ -158,7 +159,7 @@ NON_PERSON_WORDS = frozenset({
     "piu", "info", "collegio", "sindacale", "provincia", "comune", "regione",
     "ccnl", "contratto", "collettivo", "nazionale", "sindaco",
     "relazioni", "esterne", "ingegnere", "meccanico", "assessment", "q-aid", "holding",
-    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance", "md", "telco", "consigliere", "consigliera", "rspp", "ing", "farmacia",
+    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance", "md", "telco", "consigliere", "consigliera", "rspp", "ing", "farmacia", "iqnet", "partners", "resp", "amministrativo", "restauratrice", "beni", "culturali", "cinisello", "balsamo",
 })
 
 
