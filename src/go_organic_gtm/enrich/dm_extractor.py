@@ -75,7 +75,7 @@ TEAM_SUBPAGE_HINTS = (
     "azienda", "governance", "persone", "staff", "contatt", "contact",
 )
 
-HONORIFIC_PATTERN = r"(?i:(?:Ing|Dott(?:\.?ssa)?|Geom|Arch|Avv|Prof|Rag|Sig(?:\.?ra)?|Per\.?\s*Ind)\.?\s+)"
+HONORIFIC_PATTERN = r"(?i:(?:Ing|Dott(?:\.?ssa)?|Geom(?:etra)?|Arch|Avv|Prof|Rag|Sig(?:\.?ra)?|Per\.?\s*Ind)\.?\s+)"
 
 NAME_TOKEN = r"[A-ZÀÈÉÌÒÙ][A-Za-zÀ-ÖØ-öø-ÿ'’\-]{1,22}"
 NAME_SEQ = rf"{NAME_TOKEN}(?:[ \t]+(?:(?:d'|D'|di|Di|DI|de|De|DE|del|Del|DEL|della|Della|DELLA|da|Da|DA|la|La|LA|lo|Lo|LO)[ \t]+)?{NAME_TOKEN}){{1,3}}"
@@ -158,7 +158,7 @@ NON_PERSON_WORDS = frozenset({
     "piu", "info", "collegio", "sindacale", "provincia", "comune", "regione",
     "ccnl", "contratto", "collettivo", "nazionale", "sindaco",
     "relazioni", "esterne", "ingegnere", "meccanico", "assessment", "q-aid", "holding",
-    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance", "md", "telco", "consigliere", "consigliera",
+    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance", "md", "telco", "consigliere", "consigliera", "rspp", "ing",
 })
 
 

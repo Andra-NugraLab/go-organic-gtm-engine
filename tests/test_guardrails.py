@@ -6,6 +6,8 @@ from go_organic_gtm.guardrails.deliverability import classify_send_eligibility, 
 def test_pec_blocking():
     assert is_pec_email("azienda@pec.it") is True
     assert is_pec_email("azienda@legalmail.it") is True
+    assert is_pec_email("azienda@prontopec.com") is True
+    assert is_pec_email("azienda@namirialpec.it") is True
     assert is_pec_email("info@gpdp.it") is True
     assert is_pec_email("commerciale@termotest.it") is False
 
