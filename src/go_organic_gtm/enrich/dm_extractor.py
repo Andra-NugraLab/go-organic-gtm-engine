@@ -160,7 +160,7 @@ NON_PERSON_WORDS = frozenset({
     "piu", "info", "collegio", "sindacale", "provincia", "comune", "regione",
     "ccnl", "contratto", "collettivo", "nazionale", "sindaco",
     "relazioni", "esterne", "ingegnere", "meccanico", "assessment", "q-aid", "holding",
-    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance", "md", "telco", "consigliere", "consigliera", "rspp", "ing", "farmacia", "iqnet", "partners", "resp", "amministrativo", "restauratrice", "beni", "culturali", "cinisello", "balsamo", "geom", "vice", "segretario", "energy", "chi", "siamo", "universita", "professore", "ordinario", "site", "brindisi", "profumo", "vita",
+    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance", "md", "telco", "consigliere", "consigliera", "rspp", "ing", "farmacia", "iqnet", "partners", "resp", "amministrativo", "restauratrice", "beni", "culturali", "cinisello", "balsamo", "geom", "vice", "segretario", "energy", "chi", "siamo", "universita", "professore", "ordinario", "site", "brindisi", "profumo", "vita", "pro", "tempore", "service",
 })
 
 EMAIL_TOKEN_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
