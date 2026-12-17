@@ -70,7 +70,7 @@ PARKED_OR_REDIRECT_DOMAINS = frozenset({
 })
 
 BLOCKED_PORTAL_DOMAIN_RE = re.compile(
-    r"(?:^|\.)(?:[a-z0-9-]+today\.it|(?:provincia|comune|regione)\.[a-z0-9-]+\.it|[a-z0-9-]+\.gov\.it)$",
+    r"(?:^|\.)(?:[a-z0-9-]+today\.it|(?:provincia|comune|regione)\.[a-z0-9.-]+\.it|[a-z0-9-]+\.gov\.it)$",
     re.I,
 )
 

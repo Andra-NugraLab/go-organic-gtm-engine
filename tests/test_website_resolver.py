@@ -44,6 +44,7 @@ def test_parking_foreign_and_generic_rejection():
     assert is_parked_or_blocked_domain("trevisotoday.it") is True
     assert is_parked_or_blocked_domain("ecologia.provincia.example.it") is True
     assert is_parked_or_blocked_domain("comune.roma.it") is True
+    assert is_parked_or_blocked_domain("old.comune.esempio.le.it") is True
     assert is_parked_or_blocked_domain("termotest.it") is False
 
     parked_html = "<html><title>Azeta Srl</title><body>This domain is for sale - Buy this domain</body></html>"

@@ -159,7 +159,7 @@ NON_PERSON_WORDS = frozenset({
     "piu", "info", "collegio", "sindacale", "provincia", "comune", "regione",
     "ccnl", "contratto", "collettivo", "nazionale", "sindaco",
     "relazioni", "esterne", "ingegnere", "meccanico", "assessment", "q-aid", "holding",
-    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance", "md", "telco", "consigliere", "consigliera", "rspp", "ing", "farmacia", "iqnet", "partners", "resp", "amministrativo", "restauratrice", "beni", "culturali", "cinisello", "balsamo",
+    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance", "md", "telco", "consigliere", "consigliera", "rspp", "ing", "farmacia", "iqnet", "partners", "resp", "amministrativo", "restauratrice", "beni", "culturali", "cinisello", "balsamo", "geom", "vice", "segretario",
 })
 
 
