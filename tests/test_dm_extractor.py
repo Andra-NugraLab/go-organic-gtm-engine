@@ -76,6 +76,9 @@ def test_false_positive_heading_rejection_and_dedup():
     assert is_valid_person_name("Vice Segretario") is False
     assert is_valid_person_name("Alfa Del Geom") is False
     assert is_valid_person_name("Alfa Energy") is False
+    assert is_valid_person_name("Chi Siamo") is False
+    assert is_valid_person_name("Università Di Esempio") is False
+    assert is_valid_person_name("Professore Ordinario") is False
     assert is_valid_person_name("Mario Rossi") is True
 
 

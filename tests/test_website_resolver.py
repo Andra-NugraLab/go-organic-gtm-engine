@@ -23,6 +23,7 @@ def test_directory_domain_filter():
     assert is_directory_domain("www.reportaziende.it") is True
     assert is_directory_domain("ufficiocamerale.it") is True
     assert is_directory_domain("unae.it") is True
+    assert is_directory_domain("biometec.unict.it") is True
     assert is_directory_domain("termotest.it") is False
 
 
