@@ -29,6 +29,7 @@ from pypdf import PdfReader
 from go_organic_gtm.db import init_db, upsert_decision_makers
 from go_organic_gtm.enrich.async_crawler import BAD_EXT, UA, clean_domain
 from go_organic_gtm.env import load_local_env
+from go_organic_gtm.guardrails.deliverability import is_pec_email
 
 logging.getLogger("pypdf").setLevel(logging.ERROR)
 
@@ -159,8 +160,17 @@ NON_PERSON_WORDS = frozenset({
     "piu", "info", "collegio", "sindacale", "provincia", "comune", "regione",
     "ccnl", "contratto", "collettivo", "nazionale", "sindaco",
     "relazioni", "esterne", "ingegnere", "meccanico", "assessment", "q-aid", "holding",
-    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance", "md", "telco", "consigliere", "consigliera", "rspp", "ing", "farmacia", "iqnet", "partners", "resp", "amministrativo", "restauratrice", "beni", "culturali", "cinisello", "balsamo", "geom", "vice", "segretario",
+    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance", "md", "telco", "consigliere", "consigliera", "rspp", "ing", "farmacia", "iqnet", "partners", "resp", "amministrativo", "restauratrice", "beni", "culturali", "cinisello", "balsamo", "geom", "vice", "segretario", "energy",
 })
+
+EMAIL_TOKEN_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def _redact_pec_emails(text: str) -> str:
+    return EMAIL_TOKEN_RE.sub(
+        lambda m: "[PEC_REDACTED]" if is_pec_email(m.group(0)) else m.group(0),
+        text,
+    )
 
 
 def _ascii_lower(text: str) -> str:
@@ -430,7 +440,7 @@ def extract_dms_from_text(
             dm_key = f"{piva}::{_ascii_lower(full_name)}"
             start = max(0, m.start() - 25)
             end = min(len(norm_text), m.end() + 25)
-            snippet = re.sub(r"\s+", " ", norm_text[start:end]).strip()[:160]
+            snippet = _redact_pec_emails(re.sub(r"\s+", " ", norm_text[start:end]).strip())[:160]
 
             prev = best_by_key.get(dm_key)
             if prev is None or prio > int(prev["role_priority"]):

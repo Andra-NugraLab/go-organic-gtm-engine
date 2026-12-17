@@ -18,7 +18,7 @@ from go_organic_gtm.sync.supabase_sync import load_sqlite_decision_makers
 def test_role_before_and_name_before_role_extraction():
     sample = """
     POLITICA PER LA QUALITA' ISO 9001:2015
-    L'Amministratore Unico: Ing. MARIO ROSSI
+    PEC info@pec.it L'Amministratore Unico: Ing. MARIO ROSSI
     Dott.ssa Giulia Bianchi - Amministratore Delegato
     Legale Rappresentante: LUCA DE SANTIS
     """
@@ -32,6 +32,7 @@ def test_role_before_and_name_before_role_extraction():
     by_name = {d["full_name"]: d for d in dms}
     assert "Mario Rossi" in by_name
     assert by_name["Mario Rossi"]["role_title"] == "Amministratore Unico"
+    assert "@pec.it" not in str(by_name["Mario Rossi"]["evidence_snippet"])
     assert "Giulia Bianchi" in by_name
     assert by_name["Giulia Bianchi"]["role_title"] == "Amministratore Delegato"
     assert "Luca De Santis" in by_name
@@ -74,6 +75,7 @@ def test_false_positive_heading_rejection_and_dedup():
     assert is_valid_person_name("Iqnet Partners") is False
     assert is_valid_person_name("Vice Segretario") is False
     assert is_valid_person_name("Alfa Del Geom") is False
+    assert is_valid_person_name("Alfa Energy") is False
     assert is_valid_person_name("Mario Rossi") is True
 
 
