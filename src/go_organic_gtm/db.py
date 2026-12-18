@@ -71,6 +71,22 @@ CREATE TABLE IF NOT EXISTS decision_makers (
     evidence_snippet TEXT,
     extracted_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS linkedin_company_profiles (
+    domain TEXT PRIMARY KEY,
+    piva TEXT,
+    slug TEXT NOT NULL,
+    company_name TEXT,
+    linkedin_url TEXT,
+    employee_count INTEGER,
+    company_size TEXT,
+    followers INTEGER,
+    industry TEXT,
+    headquarters TEXT,
+    founded INTEGER,
+    specialties TEXT,
+    enriched_at TEXT NOT NULL
+);
 """
 
 
@@ -326,6 +342,57 @@ def upsert_decision_makers(conn: sqlite3.Connection, records: Iterable[dict[str,
             ELSE decision_makers.evidence_snippet
         END,
         extracted_at=excluded.extracted_at
+    """
+    with conn:
+        conn.executemany(sql, rows)
+    return len(rows)
+
+
+def upsert_linkedin_company_profiles(
+    conn: sqlite3.Connection,
+    records: Iterable[dict[str, object]],
+) -> int:
+    now = utc_now_iso()
+    rows = []
+    for r in records:
+        rows.append(
+            (
+                r["domain"],
+                r.get("piva", "") or "",
+                r["slug"],
+                r.get("company_name", "") or "",
+                r.get("linkedin_url", "") or "",
+                int(r["employee_count"]) if r.get("employee_count") is not None else None,
+                r.get("company_size", "") or "",
+                int(r["followers"]) if r.get("followers") is not None else None,
+                r.get("industry", "") or "",
+                r.get("headquarters", "") or "",
+                int(r["founded"]) if r.get("founded") is not None else None,
+                r.get("specialties", "") or "",
+                r.get("enriched_at", now),
+            )
+        )
+    if not rows:
+        return 0
+    sql = """
+    INSERT INTO linkedin_company_profiles (
+        domain, piva, slug, company_name, linkedin_url,
+        employee_count, company_size, followers, industry,
+        headquarters, founded, specialties, enriched_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(domain) DO UPDATE SET
+        piva=COALESCE(NULLIF(excluded.piva, ''), linkedin_company_profiles.piva),
+        slug=excluded.slug,
+        company_name=COALESCE(NULLIF(excluded.company_name, ''), linkedin_company_profiles.company_name),
+        linkedin_url=COALESCE(NULLIF(excluded.linkedin_url, ''), linkedin_company_profiles.linkedin_url),
+        employee_count=COALESCE(excluded.employee_count, linkedin_company_profiles.employee_count),
+        company_size=COALESCE(NULLIF(excluded.company_size, ''), linkedin_company_profiles.company_size),
+        followers=COALESCE(excluded.followers, linkedin_company_profiles.followers),
+        industry=COALESCE(NULLIF(excluded.industry, ''), linkedin_company_profiles.industry),
+        headquarters=COALESCE(NULLIF(excluded.headquarters, ''), linkedin_company_profiles.headquarters),
+        founded=COALESCE(excluded.founded, linkedin_company_profiles.founded),
+        specialties=COALESCE(NULLIF(excluded.specialties, ''), linkedin_company_profiles.specialties),
+        enriched_at=excluded.enriched_at
     """
     with conn:
         conn.executemany(sql, rows)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -34,25 +35,27 @@ class MonidAPIError(RuntimeError):
 
 @dataclass
 class MonidBudget:
-    """Deterministic call-count and USD spend guardrail for Monid runs."""
+    """Thread-safe deterministic call-count and USD spend guardrail for Monid runs."""
 
     max_calls: int = 10
     max_spend_usd: float = 0.05
     calls_used: int = 0
     spend_usd: float = 0.0
     _history: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def check_before_run(self, estimated_cost_usd: float = 0.0) -> None:
         est = max(0.0, float(estimated_cost_usd))
-        if self.calls_used + 1 > self.max_calls:
-            raise MonidBudgetExceeded(
-                f"Monid call cap reached ({self.calls_used}/{self.max_calls})"
-            )
-        if self.spend_usd + est > self.max_spend_usd + 1e-9:
-            raise MonidBudgetExceeded(
-                f"Monid USD spend cap would be exceeded "
-                f"(${self.spend_usd + est:.6f} > ${self.max_spend_usd:.6f})"
-            )
+        with self._lock:
+            if self.calls_used + 1 > self.max_calls:
+                raise MonidBudgetExceeded(
+                    f"Monid call cap reached ({self.calls_used}/{self.max_calls})"
+                )
+            if self.spend_usd + est > self.max_spend_usd + 1e-9:
+                raise MonidBudgetExceeded(
+                    f"Monid USD spend cap would be exceeded "
+                    f"(${self.spend_usd + est:.6f} > ${self.max_spend_usd:.6f})"
+                )
 
     def record_run(
         self,
@@ -61,21 +64,23 @@ class MonidBudget:
         actual_cost_usd: float,
     ) -> None:
         cost = max(0.0, float(actual_cost_usd))
-        self.calls_used += 1
-        self.spend_usd = round(self.spend_usd + cost, 8)
-        self._history.append({
-            "provider": provider,
-            "endpoint": endpoint,
-            "cost_usd": cost,
-        })
+        with self._lock:
+            self.calls_used += 1
+            self.spend_usd = round(self.spend_usd + cost, 8)
+            self._history.append({
+                "provider": provider,
+                "endpoint": endpoint,
+                "cost_usd": cost,
+            })
 
     def summary(self) -> dict[str, Any]:
-        return {
-            "calls_used": self.calls_used,
-            "max_calls": self.max_calls,
-            "spend_usd": round(self.spend_usd, 6),
-            "max_spend_usd": self.max_spend_usd,
-        }
+        with self._lock:
+            return {
+                "calls_used": self.calls_used,
+                "max_calls": self.max_calls,
+                "spend_usd": round(self.spend_usd, 6),
+                "max_spend_usd": self.max_spend_usd,
+            }
 
 
 def extract_linkedin_company_slug(urls: list[str] | str | None) -> str | None:

@@ -27,6 +27,10 @@ def test_directory_domain_filter():
     assert is_directory_domain("ingenio-web.it") is True
     assert is_directory_domain("xrayfinance.it") is True
     assert is_directory_domain("buildings.com") is True
+    assert is_directory_domain("topaziende.quotidiano.net") is True
+    assert is_directory_domain("registroaziende.it") is True
+    assert is_directory_domain("ee-partner.com") is True
+    assert is_directory_domain("albocamerale.camcom.it") is True
     assert is_directory_domain("termotest.it") is False
 
 
@@ -50,6 +54,8 @@ def test_parking_foreign_and_generic_rejection():
     assert is_parked_or_blocked_domain("comune.roma.it") is True
     assert is_parked_or_blocked_domain("old.comune.esempio.le.it") is True
     assert is_parked_or_blocked_domain("ance.esempio.it") is True
+    assert is_parked_or_blocked_domain("confindustria.vicenza.it") is True
+    assert is_parked_or_blocked_domain("ancealessandria.it") is True
     assert is_parked_or_blocked_domain("termotest.it") is False
 
     parked_html = "<html><title>Azeta Srl</title><body>This domain is for sale - Buy this domain</body></html>"

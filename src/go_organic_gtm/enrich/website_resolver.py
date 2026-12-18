@@ -59,6 +59,11 @@ DIRECTORY_DOMAINS = frozenset({
     "grabjobs.co", "industrychemistry.com", "unina.it", "indeed.com", "glassdoor.it",
     "glassdoor.com", "infojobs.it", "finalscout.com", "rocketreach.co", "zoominfo.com",
     "lusha.com", "apollo.io", "signalhire.com", "cri.it", "unae.it", "unict.it", "ingenio-web.it", "xrayfinance.it", "buildings.com",
+    "topaziende.quotidiano.net", "quotidiano.net", "registroaziende.it", "ee-partner.com",
+    "fatturatoazienda.it", "fatturatoaziende.it", "visurissima.it", "trustbuild.it",
+    "edilnet.it", "amministrazionicomunali.it", "reportazienda.it", "fabiodisconzi.com",
+    "helioswatt.org", "ancealessandria.it", "anceemilia.it", "lavorincasa.it",
+    "coobiz.it", "auditservicecertification.com", "marketingaziende.it", "camcom.it",
 })
 
 PARKED_OR_REDIRECT_DOMAINS = frozenset({
@@ -70,7 +75,7 @@ PARKED_OR_REDIRECT_DOMAINS = frozenset({
 })
 
 BLOCKED_PORTAL_DOMAIN_RE = re.compile(
-    r"(?:^|\.)(?:[a-z0-9-]+today\.it|(?:provincia|comune|regione|ance)\.[a-z0-9.-]+\.it|[a-z0-9-]+\.gov\.it)$",
+    r"(?:^|\.)(?:[a-z0-9-]+today\.it|(?:provincia|comune|regione|ance)\.[a-z0-9.-]+\.it|(?:confindustria|ance)[a-z0-9.-]*\.it|[a-z0-9-]+\.gov\.it)$",
     re.I,
 )
 

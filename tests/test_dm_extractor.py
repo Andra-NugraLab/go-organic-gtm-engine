@@ -84,6 +84,9 @@ def test_false_positive_heading_rejection_and_dedup():
     assert is_valid_person_name("Pro Tempore") is False
     assert is_valid_person_name("Alfa Service") is False
     assert is_valid_person_name("Since May") is False
+    assert is_valid_person_name("Membro Cda") is False
+    assert is_valid_person_name("Easy Lift") is False
+    assert is_valid_person_name("Pizzeria Alfa") is False
     assert is_valid_person_name("Mario Rossi") is True
 
 

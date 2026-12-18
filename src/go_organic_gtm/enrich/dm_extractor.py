@@ -104,12 +104,12 @@ CERTIFIER_CONTEXT_RE = re.compile(
     r"timbro\s+della\s+soa|apave|icmq|intertek|perry\s+johnson|\bpjr\b|business\s+assurance|"
     r"\bdnv\b|bureau\s+veritas|\bt[uü]v\b|\brina\b|\bsgs\b|dekra|lrqa|kiwa|certiquality|"
     r"accredia|lead\s+auditor|anac\s+guidelines|chairman\s+and\s+general\s+manager|"
-    r"general\s+manager|sorveglianza\s+1|dimitto|q-aid|iis\s+cert|the\s+use\s+and\s+the\s+validity|iqnet|aenor|afnor|quality\s+italia",
+    r"general\s+manager|sorveglianza\s+1|dimitto|q-aid|iis\s+cert|the\s+use\s+and\s+the\s+validity|iqnet|aenor|afnor|quality\s+italia|iip\s+srl",
     re.I,
 )
 
 PLACEHOLDER_CONTEXT_RE = re.compile(
-    r"lorem\s+ipsum|habitant\s+morbi|jane\s+smith|john\s+doe|walter\s+white|saul\s+goodman|sara\s+wilsson|sarah\s+jhinson|maiko\s+architecture|saw\.com|mediaoptions\.com|industry['’]s\s+standard\s+dummy",
+    r"lorem\s+ipsum|habitant\s+morbi|jane\s+smith|john\s+doe|walter\s+white|saul\s+goodman|sara\s+wilsson|sarah\s+jhinson|maiko\s+architecture|saw\.com|mediaoptions\.com|industry['’]s\s+standard\s+dummy|jhon\s+smith|thomson\s+polan",
     re.I,
 )
 
@@ -160,7 +160,7 @@ NON_PERSON_WORDS = frozenset({
     "piu", "info", "collegio", "sindacale", "provincia", "comune", "regione",
     "ccnl", "contratto", "collettivo", "nazionale", "sindaco",
     "relazioni", "esterne", "ingegnere", "meccanico", "assessment", "q-aid", "holding",
-    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance", "md", "telco", "consigliere", "consigliera", "rspp", "ing", "farmacia", "iqnet", "partners", "resp", "amministrativo", "restauratrice", "beni", "culturali", "cinisello", "balsamo", "geom", "vice", "segretario", "energy", "chi", "siamo", "universita", "professore", "ordinario", "site", "brindisi", "profumo", "vita", "pro", "tempore", "service", "since", "may",
+    "perito", "ind", "project", "energia", "enel", "group", "con", "iis", "cert", "siderurgica", "ance", "md", "telco", "consigliere", "consigliera", "rspp", "ing", "farmacia", "iqnet", "partners", "resp", "amministrativo", "restauratrice", "beni", "culturali", "cinisello", "balsamo", "geom", "vice", "segretario", "energy", "chi", "siamo", "universita", "professore", "ordinario", "site", "brindisi", "profumo", "vita", "pro", "tempore", "service", "since", "may", "membro", "cda", "pizzeria", "ceramica", "lift", "penguin", "ltd", "developer", "web", "sono",
 })
 
 EMAIL_TOKEN_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
