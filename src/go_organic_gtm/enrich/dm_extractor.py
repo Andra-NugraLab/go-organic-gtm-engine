@@ -109,7 +109,7 @@ CERTIFIER_CONTEXT_RE = re.compile(
 )
 
 PLACEHOLDER_CONTEXT_RE = re.compile(
-    r"lorem\s+ipsum|habitant\s+morbi|jane\s+smith|john\s+doe|walter\s+white|saul\s+goodman|sara\s+wilsson|sarah\s+jhinson",
+    r"lorem\s+ipsum|habitant\s+morbi|jane\s+smith|john\s+doe|walter\s+white|saul\s+goodman|sara\s+wilsson|sarah\s+jhinson|maiko\s+architecture|saw\.com|mediaoptions\.com",
     re.I,
 )
 

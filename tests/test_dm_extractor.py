@@ -189,6 +189,9 @@ def test_lowercase_prose_and_certifier_signatures_rejected():
     Scadenza 2029-05-28 Alex Signatory Managing Director The use and the validity of this certificate
     Walter White Chief Executive Officer Sarah Jhinson Product Manager
     Quality Italia S.r.l. Amministratore Unico Alex Certifier
+    Alex Demo CEO, Saw.com
+    Jordan Example CEO, MediaOptions.com
+    Alex Architect CEO Maiko Architecture
     """
     dms = extract_dms_from_text(
         text,
