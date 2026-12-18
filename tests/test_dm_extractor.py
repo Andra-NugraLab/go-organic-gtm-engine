@@ -83,6 +83,7 @@ def test_false_positive_heading_rejection_and_dedup():
     assert is_valid_person_name("Il Profumo Della Vita") is False
     assert is_valid_person_name("Pro Tempore") is False
     assert is_valid_person_name("Alfa Service") is False
+    assert is_valid_person_name("Since May") is False
     assert is_valid_person_name("Mario Rossi") is True
 
 
@@ -192,6 +193,7 @@ def test_lowercase_prose_and_certifier_signatures_rejected():
     Alex Demo CEO, Saw.com
     Jordan Example CEO, MediaOptions.com
     Alex Architect CEO Maiko Architecture
+    Alex Dummy Ceo Industry's standard dummy text
     """
     dms = extract_dms_from_text(
         text,
