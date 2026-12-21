@@ -167,3 +167,90 @@ def test_synthesize_claygent_record_and_sqlite_roundtrip(tmp_path):
     row = conn.execute("SELECT momentum_type, is_fresh_12m, observed_at FROM account_sales_intelligence").fetchone()
     assert row == ("HIRING_MARKETING_GROWTH", 1, "2026-12-21T16:30:00+00:00")
     conn.close()
+
+
+def test_false_positive_regression_guards():
+    # UI link text must not trigger EXPANSION_NEW_SITE
+    assert classify_momentum_text("Diventa agente", "Accedi al B2B (Apre una nuova scheda)")[0] == "NONE"
+
+    # Technical audio/data capture must not trigger FUNDING_OR_MA
+    assert classify_momentum_text("Interfaccia audio", "Sistema di acquisizione di audio da applicazioni")[0] == "NONE"
+
+    # Contact CTA on careers page must not trigger HIRING_SALES
+    assert classify_momentum_text(
+        "Lavora con noi",
+        "Il nostro team tecnico commerciale ti ricontatterà subito. Richiedi un'offerta.",
+        is_careers_page=True,
+    )[0] == "NONE"
+
+    # Job-board related-search footer must not trigger HIRING_MARKETING_GROWTH
+    assert classify_momentum_text(
+        "Category Buyer",
+        'Offerte di lavoro per "Marketing Manager" nella tua area.',
+    )[0] == "NONE"
+
+    # Nav/header/footer menu items must be excluded from careers body_text while links remain
+    nav_html = """
+    <html><body>
+      <nav>
+        <a href="/lavora-con-noi">Lavora con noi</a>
+        Commerciale Estero Commerciale Italia Marketing e Comunicazione
+      </nav>
+      <main><p>Posizioni aperte: al momento nessuna selezione attiva.</p></main>
+    </body></html>
+    """
+    dig = extract_page_digest(nav_html, "https://termotest.example.invalid/", reference_date=REF)
+    assert dig["careers_urls"] == ["https://termotest.example.invalid/lavora-con-noi"]
+    assert "Marketing e Comunicazione" not in dig["body_text"]
+    assert classify_momentum_text(dig["title"], dig["body_text"], is_careers_page=True)[0] == "NONE"
+
+    # Serper guards: /persone/, foreign corporate domain, and digest without brand in title
+    assert verify_serper_company_match(
+        {
+            "link": "https://www.padovaoggi.it/persone/valter-giacomini/",
+            "title": "Valter Giacomini notizie e video",
+            "snippet": "ENGIM apre una nuova sede a Padova.",
+        },
+        "GIACOMINI S.P.A.",
+        "giacomini.it",
+    ) is False
+    assert verify_serper_company_match(
+        {
+            "link": "https://montec-gmbh.de/it/servizi/",
+            "title": "Servizi Montec",
+            "snippet": "Nuova sede in Germania e Italia.",
+        },
+        "MONTEC S.R.L.",
+        "mon-tec.it",
+    ) is False
+    assert verify_serper_company_match(
+        {
+            "link": "https://www.monitorimmobiliare.it/notizia/latte-carso/",
+            "title": "Latte Carso acquisizione Latteria Montanari",
+            "snippet": "Digest news Cepparo Italia S.p.A.",
+        },
+        "CEPPARO S.P.A.",
+        "cepparo.it",
+    ) is False
+
+    # Generic credits placeholder must not leak into evergreen why_now or signal_summary
+    clean_ev = synthesize_claygent_record(
+        {
+            "piva": "00000000007",
+            "company_name": "TEST CO S.P.A.",
+            "domain": "testco.example.invalid",
+            "region": "Lombardia",
+            "sector_cluster": "S3_Machinery_Spec",
+            "estimated_min_eur": 10_000_000,
+            "employee_count": 100,
+            "primary_signal_code": "BROCHURE_AGENCY_SITE",
+            "incumbent_agency": "- Credits",
+        },
+        homepage_digest={"meta_description": "Macchinari industriali di precisione."},
+        momentum={"momentum_type": "NONE", "is_fresh_12m": False, "intel_source": "WEBSITE_ONLY"},
+        observed_at="2026-12-21T16:30:00+00:00",
+        reference_date=REF,
+    )
+    assert clean_ev["signal_code"] == "AI_SEARCH_SCHEMA_GAP"
+    assert "credit" not in clean_ev["why_now"].lower()
+    assert "credit" not in clean_ev["signal_summary"].lower()

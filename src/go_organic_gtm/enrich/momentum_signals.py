@@ -123,7 +123,9 @@ COOKIE_PRIVACY_CLAUSE_RE = re.compile(
     r"(?:cookie\s+(?:di\s+)?marketing|finalit[aà]\s+(?:di\s+)?marketing|comunicazioni\s+(?:di\s+)?marketing|"
     r"consenso\s+(?:al\s+)?marketing|marketing\s+diretto|profilazione|gdpr|informativa\s+privacy|"
     r"privacy\s+policy|cookie\s+policy|tutti\s+i\s+diritti\s+riservati|p\.?\s*iva\s*:?\s*\d{11}|"
-    r"partita\s+iva\s*:?\s*\d{11}|candidatura\s+spontanea|invia\s+il\s+tuo\s+cv\s+per\s+future)",
+    r"partita\s+iva\s*:?\s*\d{11}|candidatura\s+spontanea|invia\s+il\s+tuo\s+cv\s+per\s+future|"
+    r"offerte\s+di\s+lavoro\s+per\s*[\"\u201c\u201d]|il\s+nostro\s+team\s+tecnico\s+commerciale\s+ti\s+ricontatter|"
+    r"richiedi\s+un['\u2019]offerta)",
     re.I,
 )
 
@@ -136,9 +138,8 @@ HIRING_CONTEXT_RE = re.compile(
 )
 
 CAREERS_OPEN_ROLE_RE = re.compile(
-    r"\b(?:ricerca|ricerchiamo|cerchiamo|posizione|posizioni|offerta|candidati|manager|"
-    r"specialist|addetto|addetta|responsabile|consulente|impiegato|impiegata|analyst|"
-    r"coordinator|director|direttore|head\s+of|lead|engineer|tecnico)\b",
+    r"\b(?:posizioni\s+aperte|offerte\s+di\s+lavoro|ricerchiamo|cerchiamo|si\s+ricerca|"
+    r"open\s+positions?|careers|jobs|apply(?:\s+now)?)\b",
     re.I,
 )
 
@@ -169,9 +170,33 @@ FUNDING_MA_RE = re.compile(
     re.I,
 )
 
+TECH_ACQUISITION_RE = re.compile(
+    r"\bacquisizione\s+di\s+(?:audio|video|dati|immagini|segnali|misure|suoni|clienti|lead)\b",
+    re.I,
+)
+
+CORPORATE_HISTORY_RE = re.compile(
+    r"(?:\b(?:chi\s+siamo|about\s+us|after[\-\s]sales|anni\s+di\s+(?:innovazione|storia|esperienza))\b|"
+    r"/(?:chi-siamo|about-us|after-sales)(?:/|$|\?))",
+    re.I,
+)
+
+BLOCKED_SERPER_PATH_RE = re.compile(
+    r"/(?:persone|chi-siamo|about-us|after-sales)(?:/|$|\?)",
+    re.I,
+)
+
+FOREIGN_TLDS = (".de", ".fr", ".co.uk", ".uk", ".es", ".nl", ".at", ".ch")
+
+GENERIC_AGENCY_NOISE = frozenset({
+    "credits", "credit", "web credits", "site credits", "powered by",
+    "realizzato da", "web agency", "agency", "cookie", "privacy", "sitemap",
+})
+
 EXPANSION_NEW_SITE_RE = re.compile(
     r"\b(?:inaugura|inaugurazione|nuova\s+sede|nuovo\s+stabilimento|nuovo\s+polo|nuovo\s+impianto|"
-    r"nuova\s+filiale|nuovo\s+magazzino|apre\s+una\s+nuova|apertura\s+di\s+una\s+nuova|"
+    r"nuova\s+filiale|nuovo\s+magazzino|apre\s+una\s+nuova\s+(?:sede|filiale|stabilimento|struttura|area\s+produttiva|unit[aà])|"
+    r"apertura\s+di\s+una\s+nuova\s+(?:sede|filiale|stabilimento|struttura|area\s+produttiva|unit[aà])|"
     r"espansione\s+in|raddoppia\s+lo\s+stabilimento|ampliamento\s+(?:dello|del|della)|"
     r"opens\s+new\s+(?:facility|plant|headquarters|office)|new\s+plant|new\s+headquarters)\b",
     re.I,
@@ -340,6 +365,7 @@ class _PageDigestParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._skip_depth = 0
+        self._chrome_depth = 0
         self._in_title = False
         self._in_heading = False
         self.title_parts: list[str] = []
@@ -360,7 +386,9 @@ class _PageDigestParser(HTMLParser):
             return
         if self._skip_depth > 0:
             return
-        if t == "title":
+        if t in ("nav", "header", "footer"):
+            self._chrome_depth += 1
+        elif t == "title":
             self._in_title = True
         elif t == "meta":
             name = ad.get("name", "").lower()
@@ -370,7 +398,7 @@ class _PageDigestParser(HTMLParser):
                 self.meta_desc = content
             elif content and not self.meta_desc and prop == "og:description":
                 self.meta_desc = content
-        elif t in ("h1", "h2"):
+        elif t in ("h1", "h2") and self._chrome_depth == 0:
             self._in_heading = True
             self._heading_buf = []
         elif t == "a":
@@ -390,6 +418,10 @@ class _PageDigestParser(HTMLParser):
                 self._skip_depth -= 1
             return
         if self._skip_depth > 0:
+            return
+        if t in ("nav", "header", "footer"):
+            if self._chrome_depth > 0:
+                self._chrome_depth -= 1
             return
         if t == "title":
             self._in_title = False
@@ -416,7 +448,8 @@ class _PageDigestParser(HTMLParser):
             self._heading_buf.append(data)
         if self._cur_href is not None:
             self._cur_anchor.append(data)
-        self.body_parts.append(txt)
+        if self._chrome_depth == 0:
+            self.body_parts.append(txt)
 
 
 def _norm_host(url: str) -> str:
@@ -481,6 +514,17 @@ def extract_page_digest(html: str, base_url: str, *, reference_date: date | None
     }
 
 
+def _clean_agency_name(raw: str) -> str:
+    s = sanitize_text(raw, max_len=50)
+    low = re.sub(r"^[\-\s:;.,/]+|[\-\s:;.,/]+$", "", s).lower()
+    if low in GENERIC_AGENCY_NOISE:
+        return ""
+    alnum = re.sub(r"[^a-z0-9]", "", low)
+    if len(alnum) < 3 or alnum in {"credits", "credit", "agency", "web"}:
+        return ""
+    return s.strip(" -:;.,/")
+
+
 def _strip_boilerplate_clauses(text: str) -> str:
     parts = re.split(r"(?<=[.!?;|\n])\s+", text)
     kept = [p for p in parts if not COOKIE_PRIVACY_CLAUSE_RE.search(p)]
@@ -505,15 +549,17 @@ def classify_momentum_text(
     if not raw_blob:
         return "NONE", ""
 
-    # Remove privacy/cookie/GDPR clauses before role/event detection
+    # Remove privacy/cookie/GDPR, job-board footer, and contact-CTA clauses before detection
     clean_blob = _strip_boilerplate_clauses(raw_blob)
     if not clean_blob:
         return "NONE", ""
 
-    has_hiring_ctx = bool(HIRING_CONTEXT_RE.search(clean_blob)) or (
-        is_careers_page and bool(CAREERS_OPEN_ROLE_RE.search(clean_blob))
-    )
-    if has_hiring_ctx:
+    if is_careers_page:
+        has_hiring_ctx = bool(CAREERS_OPEN_ROLE_RE.search(clean_blob))
+    else:
+        has_hiring_ctx = bool(HIRING_CONTEXT_RE.search(clean_blob))
+
+    if has_hiring_ctx and "diventa uno dei primi candidati" not in clean_blob.lower():
         m_mkt = MARKETING_GROWTH_ROLE_RE.search(clean_blob)
         if m_mkt:
             return "HIRING_MARKETING_GROWTH", _snippet_around(clean_blob, m_mkt)
@@ -521,15 +567,21 @@ def classify_momentum_text(
         if m_sales:
             return "HIRING_SALES", _snippet_around(clean_blob, m_sales)
 
-    m_fund = FUNDING_MA_RE.search(clean_blob)
-    if m_fund:
-        return "FUNDING_OR_MA", _snippet_around(clean_blob, m_fund)
+    is_history_page = bool(CORPORATE_HISTORY_RE.search(f"{title} {url}"))
 
-    m_exp = EXPANSION_NEW_SITE_RE.search(clean_blob)
-    if m_exp:
-        ctx = _snippet_around(clean_blob, m_exp, radius=100)
-        if not HISTORICAL_SITE_RE.search(ctx):
-            return "EXPANSION_NEW_SITE", ctx
+    if not is_history_page:
+        m_fund = FUNDING_MA_RE.search(clean_blob)
+        if m_fund:
+            ctx = _snippet_around(clean_blob, m_fund, radius=90)
+            if not TECH_ACQUISITION_RE.search(ctx):
+                return "FUNDING_OR_MA", ctx
+
+    if not is_history_page:
+        m_exp = EXPANSION_NEW_SITE_RE.search(clean_blob)
+        if m_exp:
+            ctx = _snippet_around(clean_blob, m_exp, radius=100)
+            if not HISTORICAL_SITE_RE.search(ctx):
+                return "EXPANSION_NEW_SITE", ctx
 
     m_ten = TENDER_WIN_RE.search(clean_blob)
     if m_ten:
@@ -550,14 +602,22 @@ def verify_serper_company_match(item: dict[str, Any], company_name: str, domain:
     host = _norm_host(link)
     if any(nd in host for nd in NOISE_DOMAINS):
         return False
+    if BLOCKED_SERPER_PATH_RE.search(urlparse(link).path):
+        return False
 
     dom_low = (domain or "").strip().lower().removeprefix("www.")
     title = str(item.get("title") or "")
     snippet = str(item.get("snippet") or "")
+    title_hay = fold_ascii(title).lower()
     hay = fold_ascii(f"{link} {title} {snippet}").lower()
 
-    if dom_low and len(dom_low) >= 4 and dom_low in hay:
+    is_own_domain = bool(dom_low and (host == dom_low or host.endswith(f".{dom_low}")))
+    if is_own_domain:
         return True
+
+    # Reject mismatched foreign corporate domains sharing a short Italian brand token
+    if dom_low.endswith(".it") and any(host.endswith(tld) for tld in FOREIGN_TLDS):
+        return False
 
     sld = _sld(dom_low)
     sld_core = re.sub(r"(?:srls|srl|spa|group|italia)$", "", sld)
@@ -565,6 +625,17 @@ def verify_serper_company_match(item: dict[str, Any], company_name: str, domain:
     distinctive = [t for t in tokens if t not in GENERIC_STOPWORDS and len(t) >= 3]
     if not distinctive and len(sld_core) < 5:
         return False
+
+    # Require distinctive company token (or sld_core) in the TITLE for all non-own-domain results
+    # (blocks multi-article digests and google.com/goto unrelated hits)
+    has_title_brand = any(
+        len(t) >= 4 and re.search(rf"\b{re.escape(t)}\b", title_hay) for t in distinctive
+    ) or (len(sld_core) >= 5 and sld_core in title_hay)
+    if not has_title_brand:
+        return False
+
+    if "google.com/goto" in link:
+        return True
 
     if not ITALIAN_CONTEXT_RE.search(hay) and ".it/" not in link:
         return False
@@ -607,7 +678,7 @@ def synthesize_claygent_record(
     emp_count = int(account.get("employee_count") or 0)
     li_industry = sanitize_text(str(account.get("industry") or ""), max_len=60)
     primary_code = str(account.get("primary_signal_code") or "AI_SEARCH_SCHEMA_GAP").strip()
-    incumbent_agency = sanitize_text(str(account.get("incumbent_agency") or ""), max_len=50)
+    incumbent_agency = _clean_agency_name(str(account.get("incumbent_agency") or ""))
     running_google = bool(account.get("running_google_ads"))
     running_meta = bool(account.get("running_meta_ads"))
     has_schema = bool(account.get("has_schema_jsonld"))
@@ -707,10 +778,10 @@ def synthesize_claygent_record(
                 f"{cname} investe gia in {ads_lbl} per acquisire domanda B2B. "
                 f"Rafforzare chiarezza dei contenuti su Google e assistenti AI per {sector_it} aiuta a ridurre la dipendenza dal solo traffico a pagamento."
             )
-        elif primary_code == "BROCHURE_AGENCY_SITE" or incumbent_agency:
+        elif primary_code == "BROCHURE_AGENCY_SITE" and incumbent_agency:
             signal_code = "BROCHURE_AGENCY_SITE"
             signal_source_url = f"https://{domain}/"
-            ag_lbl = f" ({incumbent_agency})" if incumbent_agency else ""
+            ag_lbl = f" ({incumbent_agency})"
             signal_summary = f"Sito istituzionale gestito da agenzia esterna{ag_lbl}, da verificare sulla domanda organica B2B."
             why_now = (
                 f"Accanto al sito attuale di {cname}{ag_lbl}, una mappa mirata della domanda B2B mostra "
