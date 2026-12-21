@@ -405,6 +405,7 @@ def main() -> None:
     parser.add_argument("--mode", required=True, choices=["company-headcount", "people-linkedin", "recover-people-runs"])
     parser.add_argument("--limit", type=int, default=200, help="Max companies to process")
     parser.add_argument("--max-spend-usd", type=float, default=0.30, help="Hard USD spend cap")
+    parser.add_argument("--low-balance-floor-usd", type=float, default=LOW_BALANCE_FLOOR_USD, help="Stop before balance falls below this USD floor")
     parser.add_argument("--workers", type=int, default=8, help="Concurrent worker threads")
     parser.add_argument("--output-report", required=True, help="Aggregate JSON report path")
     args = parser.parse_args()
@@ -440,7 +441,12 @@ def main() -> None:
 
         budget = MonidBudget(max_calls=max(1, len(targets)), max_spend_usd=args.max_spend_usd)
         with MonidClient(budget=budget, timeout_s=50.0) as client:
-            recs, summary = run_company_headcount_batch(client, targets, workers=args.workers)
+            recs, summary = run_company_headcount_batch(
+                client,
+                targets,
+                workers=args.workers,
+                low_balance_floor_usd=args.low_balance_floor_usd,
+            )
         upserted = upsert_linkedin_company_profiles(conn, recs)
         summary["profiles_upserted"] = upserted
     elif args.mode == "recover-people-runs":
@@ -490,7 +496,12 @@ def main() -> None:
 
         budget = MonidBudget(max_calls=max(1, len(targets)), max_spend_usd=args.max_spend_usd)
         with MonidClient(budget=budget, timeout_s=50.0) as client:
-            dms, summary = run_people_linkedin_batch(client, targets, workers=args.workers)
+            dms, summary = run_people_linkedin_batch(
+                client,
+                targets,
+                workers=args.workers,
+                low_balance_floor_usd=args.low_balance_floor_usd,
+            )
         upserted = upsert_decision_makers(conn, dms)
         summary["decision_makers_upserted"] = upserted
 

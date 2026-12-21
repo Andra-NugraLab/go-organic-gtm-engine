@@ -87,6 +87,22 @@ CREATE TABLE IF NOT EXISTS linkedin_company_profiles (
     specialties TEXT,
     enriched_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS account_scores (
+    piva TEXT PRIMARY KEY,
+    domain TEXT,
+    icp_tier TEXT NOT NULL,
+    icp_fit_reason TEXT NOT NULL,
+    signal_score INTEGER NOT NULL DEFAULT 0,
+    priority_score INTEGER NOT NULL DEFAULT 0,
+    signal_tags TEXT NOT NULL DEFAULT '[]',
+    signal_reasons TEXT NOT NULL,
+    primary_signal_code TEXT NOT NULL,
+    recommended_angle TEXT NOT NULL,
+    outreach_readiness TEXT NOT NULL,
+    missing_enrichment TEXT NOT NULL DEFAULT '[]',
+    scored_at TEXT NOT NULL
+);
 """
 
 
@@ -393,6 +409,56 @@ def upsert_linkedin_company_profiles(
         founded=COALESCE(excluded.founded, linkedin_company_profiles.founded),
         specialties=COALESCE(NULLIF(excluded.specialties, ''), linkedin_company_profiles.specialties),
         enriched_at=excluded.enriched_at
+    """
+    with conn:
+        conn.executemany(sql, rows)
+    return len(rows)
+
+
+def upsert_account_scores(
+    conn: sqlite3.Connection,
+    records: Iterable[dict[str, object]],
+) -> int:
+    now = utc_now_iso()
+    rows = [
+        (
+            r["piva"],
+            r.get("domain", "") or "",
+            r["icp_tier"],
+            r["icp_fit_reason"],
+            int(r.get("signal_score", 0) or 0),
+            int(r.get("priority_score", 0) or 0),
+            r.get("signal_tags", "[]") or "[]",
+            r["signal_reasons"],
+            r["primary_signal_code"],
+            r["recommended_angle"],
+            r["outreach_readiness"],
+            r.get("missing_enrichment", "[]") or "[]",
+            r.get("scored_at", now),
+        )
+        for r in records
+    ]
+    if not rows:
+        return 0
+    sql = """
+    INSERT INTO account_scores (
+        piva, domain, icp_tier, icp_fit_reason, signal_score, priority_score,
+        signal_tags, signal_reasons, primary_signal_code, recommended_angle,
+        outreach_readiness, missing_enrichment, scored_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(piva) DO UPDATE SET
+        domain=excluded.domain,
+        icp_tier=excluded.icp_tier,
+        icp_fit_reason=excluded.icp_fit_reason,
+        signal_score=excluded.signal_score,
+        priority_score=excluded.priority_score,
+        signal_tags=excluded.signal_tags,
+        signal_reasons=excluded.signal_reasons,
+        primary_signal_code=excluded.primary_signal_code,
+        recommended_angle=excluded.recommended_angle,
+        outreach_readiness=excluded.outreach_readiness,
+        missing_enrichment=excluded.missing_enrichment,
+        scored_at=excluded.scored_at
     """
     with conn:
         conn.executemany(sql, rows)

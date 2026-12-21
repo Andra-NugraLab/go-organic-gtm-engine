@@ -87,6 +87,38 @@ DECISION_MAKER_COLS = [
     "extracted_at",
 ]
 
+LINKEDIN_PROFILE_COLS = [
+    "domain",
+    "piva",
+    "slug",
+    "company_name",
+    "linkedin_url",
+    "employee_count",
+    "company_size",
+    "followers",
+    "industry",
+    "headquarters",
+    "founded",
+    "specialties",
+    "enriched_at",
+]
+
+ACCOUNT_SCORE_COLS = [
+    "piva",
+    "domain",
+    "icp_tier",
+    "icp_fit_reason",
+    "signal_score",
+    "priority_score",
+    "signal_tags",
+    "signal_reasons",
+    "primary_signal_code",
+    "recommended_angle",
+    "outreach_readiness",
+    "missing_enrichment",
+    "scored_at",
+]
+
 
 def sql_literal(val: object, is_bool: bool = False, is_int: bool = False) -> str:
     if val is None:
@@ -236,6 +268,65 @@ def load_sqlite_decision_makers(
     return rows
 
 
+def load_sqlite_linkedin_profiles(
+    db_path: Path,
+    limit: int = 0,
+    only_verified: bool = False,
+) -> list[dict[str, object]]:
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='linkedin_company_profiles'"
+    ).fetchone()
+    if not has_table:
+        conn.close()
+        return []
+    where = ""
+    if only_verified:
+        st = ", ".join(f"'{s}'" for s in VERIFIED_STATUSES)
+        where = f"WHERE piva IN (SELECT piva FROM companies WHERE website_resolution_status IN ({st}))"
+    lim = f"LIMIT {int(limit)}" if limit > 0 else ""
+    sql = f"SELECT {', '.join(LINKEDIN_PROFILE_COLS)} FROM linkedin_company_profiles {where} ORDER BY COALESCE(employee_count, 0) DESC, domain ASC {lim}"
+    rows = []
+    for r in conn.execute(sql).fetchall():
+        d = dict(r)
+        d["piva"] = d["piva"] if d.get("piva") else None
+        for col in ("employee_count", "followers", "founded"):
+            d[col] = int(d[col]) if d.get(col) is not None else None
+        rows.append(d)
+    conn.close()
+    return rows
+
+
+def load_sqlite_account_scores(
+    db_path: Path,
+    limit: int = 0,
+    only_verified: bool = False,
+) -> list[dict[str, object]]:
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_scores'"
+    ).fetchone()
+    if not has_table:
+        conn.close()
+        return []
+    where = ""
+    if only_verified:
+        st = ", ".join(f"'{s}'" for s in VERIFIED_STATUSES)
+        where = f"WHERE piva IN (SELECT piva FROM companies WHERE website_resolution_status IN ({st}))"
+    lim = f"LIMIT {int(limit)}" if limit > 0 else ""
+    sql = f"SELECT {', '.join(ACCOUNT_SCORE_COLS)} FROM account_scores {where} ORDER BY priority_score DESC, piva ASC {lim}"
+    rows = []
+    for r in conn.execute(sql).fetchall():
+        d = dict(r)
+        d["signal_score"] = int(d["signal_score"] or 0)
+        d["priority_score"] = int(d["priority_score"] or 0)
+        rows.append(d)
+    conn.close()
+    return rows
+
+
 def sync_table_via_rest(
     rows: list[dict[str, object]],
     table: str,
@@ -285,6 +376,8 @@ def main() -> None:
     parser.add_argument("--only-verified", action="store_true", help="Only sync verified companies (PIVA_VERIFIED, LEGACY_VERIFIED, PMI_OPEN_DATA) and their site_signals")
     parser.add_argument("--companies-only", action="store_true", help="Skip syncing site_signals table")
     parser.add_argument("--sync-dms", action="store_true", help="Also sync decision_makers table (requires 002_add_decision_makers.sql)")
+    parser.add_argument("--sync-linkedin", action="store_true", help="Also sync linkedin_company_profiles table (requires 003_add_linkedin_company_profiles.sql)")
+    parser.add_argument("--sync-scores", action="store_true", help="Also sync account_scores table (requires 004_add_account_scores.sql)")
     args = parser.parse_args()
 
     load_local_env(env_file=args.env_file or None, override=bool(args.env_file))
@@ -323,6 +416,14 @@ def main() -> None:
         if args.sync_dms:
             dm_rows = load_sqlite_decision_makers(db_path, limit=args.limit, only_verified=args.only_verified)
             dm_res = sync_table_via_rest(dm_rows, "decision_makers", "dm_key", url, key, batch_size=args.batch_size)
+        li_res = {"rows_synced": 0, "batches": 0}
+        if args.sync_linkedin:
+            li_rows = load_sqlite_linkedin_profiles(db_path, limit=args.limit, only_verified=args.only_verified)
+            li_res = sync_table_via_rest(li_rows, "linkedin_company_profiles", "domain", url, key, batch_size=args.batch_size)
+        sc_res = {"rows_synced": 0, "batches": 0}
+        if args.sync_scores:
+            sc_rows = load_sqlite_account_scores(db_path, limit=args.limit, only_verified=args.only_verified)
+            sc_res = sync_table_via_rest(sc_rows, "account_scores", "piva", url, key, batch_size=args.batch_size)
         print(
             json.dumps(
                 {
@@ -332,7 +433,9 @@ def main() -> None:
                     "companies_synced": comp_res["rows_synced"],
                     "site_signals_synced": sig_res["rows_synced"],
                     "decision_makers_synced": dm_res["rows_synced"],
-                    "batches": comp_res["batches"] + sig_res["batches"] + dm_res["batches"],
+                    "linkedin_profiles_synced": li_res["rows_synced"],
+                    "account_scores_synced": sc_res["rows_synced"],
+                    "batches": comp_res["batches"] + sig_res["batches"] + dm_res["batches"] + li_res["batches"] + sc_res["batches"],
                 },
                 indent=2,
             )

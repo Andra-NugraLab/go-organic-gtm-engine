@@ -3,7 +3,13 @@
 import pytest
 from pydantic import ValidationError
 
-from go_organic_gtm.enrich.signal_scorer import ClaySignalRecord, score_account_signals
+from go_organic_gtm.db import init_db, upsert_account_scores
+from go_organic_gtm.enrich.signal_scorer import (
+    BANNED_WHY_NOW_TOKENS,
+    ClaySignalRecord,
+    explain_account_signals,
+    score_account_signals,
+)
 
 
 def test_clay_signal_record_accepts_clean_italian():
@@ -49,3 +55,70 @@ def test_weighted_signal_score():
         high_revenue_or_soa_tier=True,
     )
     assert score == 100
+
+
+def test_explain_account_signals_tiers_and_copy_guardrails(tmp_path):
+    # Tier 1: AI crawler blocked + paid ads + missing schema + personal LI DM
+    r1 = explain_account_signals(
+        {
+            "piva": "00000000001",
+            "domain": "alfa.example.invalid",
+            "sector_cluster": "S2_Catalog_Wholesale",
+            "region": "Lombardia",
+            "estimated_min_eur": 12_000_000,
+            "max_soa_classifica": "VII",
+            "company_email": "commerciale@alfa.example.invalid",
+            "company_phone": "+39 02 1111111",
+        },
+        site_signal={
+            "reachable": 1,
+            "has_schema_jsonld": 0,
+            "blocks_ai_crawlers": 1,
+            "running_google_ads": 1,
+            "running_meta_ads": 0,
+            "incumbent_agency": "Studio Web",
+            "emails_found": '["commerciale@alfa.example.invalid"]',
+            "governance_pdf_urls": '["https://alfa.example.invalid/iso.pdf"]',
+            "linkedin_urls": '["https://www.linkedin.com/company/alfa"]',
+        },
+        linkedin_profile={"employee_count": 120, "company_size": "51-200", "linkedin_url": "https://www.linkedin.com/company/alfa"},
+        decision_makers=[{"role_title": "CEO", "source_url": "https://www.linkedin.com/in/mario-rossi"}],
+    )
+    assert r1["icp_tier"] == "TIER_1_MIDMARKET_10M"
+    assert r1["primary_signal_code"] == "AI_CRAWLER_BLOCKED"
+    assert r1["outreach_readiness"] == "READY_MULTI_CHANNEL"
+    assert r1["signal_score"] == 100
+    assert r1["priority_score"] == 100
+    assert "Blocks AI crawlers" in str(r1["signal_reasons"])
+    assert "commerciale@" not in str(r1["signal_reasons"])
+
+    # Tier 2: schema gap via 60 LinkedIn emp
+    r2 = explain_account_signals(
+        {"piva": "00000000002", "domain": "beta.example.invalid", "estimated_min_eur": 2_000_000, "company_email": "info@beta.example.invalid"},
+        site_signal={"reachable": 1, "has_schema_jsonld": 0, "blocks_ai_crawlers": 0, "running_google_ads": 0, "running_meta_ads": 0},
+        linkedin_profile={"employee_count": 60},
+        decision_makers=[{"role_title": "Direttore Commerciale", "source_url": "https://beta.example.invalid/team"}],
+    )
+    assert r2["icp_tier"] == "TIER_2_MIDMARKET_5M"
+    assert r2["primary_signal_code"] == "AI_SEARCH_SCHEMA_GAP"
+    assert r2["outreach_readiness"] == "READY_NAMED_DM_EMAIL"
+
+    # Unreachable site
+    r3 = explain_account_signals({"piva": "00000000003", "domain": "down.example.invalid", "estimated_min_eur": 0})
+    assert r3["icp_tier"] == "TIER_4_SMB_OR_UNKNOWN"
+    assert r3["primary_signal_code"] == "SITE_UNREACHABLE"
+    assert r3["signal_score"] == 0
+    assert r3["outreach_readiness"] == "NEEDS_ENRICHMENT"
+    assert "not yet crawled" in str(r3["signal_reasons"])
+
+    for rec in (r1, r2, r3):
+        angle_low = str(rec["recommended_angle"]).lower()
+        for tok in BANNED_WHY_NOW_TOKENS:
+            assert tok not in angle_low
+
+    # SQLite roundtrip
+    db_path = tmp_path / "scores.db"
+    conn = init_db(db_path)
+    assert upsert_account_scores(conn, [r1, r2, r3]) == 3
+    assert conn.execute("SELECT COUNT(*) FROM account_scores").fetchone()[0] == 3
+    conn.close()

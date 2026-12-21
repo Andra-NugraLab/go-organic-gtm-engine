@@ -4,11 +4,19 @@ import os
 
 import pytest
 
-from go_organic_gtm.db import init_db, upsert_companies, upsert_site_signals
+from go_organic_gtm.db import (
+    init_db,
+    upsert_account_scores,
+    upsert_companies,
+    upsert_linkedin_company_profiles,
+    upsert_site_signals,
+)
 from go_organic_gtm.env import load_local_env
 from go_organic_gtm.sync.supabase_sync import (
     build_upsert_sql,
+    load_sqlite_account_scores,
     load_sqlite_companies,
+    load_sqlite_linkedin_profiles,
     load_sqlite_site_signals,
 )
 
@@ -120,3 +128,64 @@ def test_only_verified_filter_for_prod_promotion(tmp_path):
     verified_sig = load_sqlite_site_signals(db_path, only_verified=True)
     assert [c["piva"] for c in verified_co] == ["00000000001"]
     assert [s["domain"] for s in verified_sig] == ["verified.example.invalid"]
+
+
+def test_load_sqlite_linkedin_and_scores_only_verified(tmp_path):
+    db_path = tmp_path / "li_sc.db"
+    conn = init_db(db_path)
+    upsert_companies(conn, [
+        {
+            "piva": "00000000001",
+            "company_name": "VERIFIED S.R.L.",
+            "website_url": "https://verified.example.invalid",
+            "domain": "verified.example.invalid",
+            "website_resolution_status": "PIVA_VERIFIED",
+            "source": "anac_soa_v2",
+        },
+        {
+            "piva": "00000000002",
+            "company_name": "CANDIDATE S.R.L.",
+            "website_url": "https://cand.example.invalid",
+            "domain": "cand.example.invalid",
+            "website_resolution_status": "CANDIDATE_NAME_MATCH",
+            "source": "anac_soa_v2",
+        },
+    ])
+    upsert_linkedin_company_profiles(conn, [
+        {"domain": "verified.example.invalid", "piva": "00000000001", "slug": "verified", "employee_count": 85},
+        {"domain": "cand.example.invalid", "piva": "00000000002", "slug": "cand", "employee_count": 40},
+    ])
+    upsert_account_scores(conn, [
+        {
+            "piva": "00000000001",
+            "domain": "verified.example.invalid",
+            "icp_tier": "TIER_2_MIDMARKET_5M",
+            "icp_fit_reason": "S1 | 85 LinkedIn emp",
+            "signal_score": 45,
+            "priority_score": 55,
+            "signal_reasons": "Missing structured data / JSON-LD (+25)",
+            "primary_signal_code": "AI_SEARCH_SCHEMA_GAP",
+            "recommended_angle": "Improve search and AI answer visibility.",
+            "outreach_readiness": "READY_COMPANY_EMAIL_CALL",
+        },
+        {
+            "piva": "00000000002",
+            "domain": "cand.example.invalid",
+            "icp_tier": "TIER_3_CORE_B2B",
+            "icp_fit_reason": "S1 | 40 LinkedIn emp",
+            "signal_score": 25,
+            "priority_score": 30,
+            "signal_reasons": "Missing structured data / JSON-LD (+25)",
+            "primary_signal_code": "AI_SEARCH_SCHEMA_GAP",
+            "recommended_angle": "Improve search and AI answer visibility.",
+            "outreach_readiness": "NEEDS_ENRICHMENT",
+        },
+    ])
+    conn.close()
+
+    li_ver = load_sqlite_linkedin_profiles(db_path, only_verified=True)
+    sc_ver = load_sqlite_account_scores(db_path, only_verified=True)
+    assert [r["domain"] for r in li_ver] == ["verified.example.invalid"]
+    assert li_ver[0]["employee_count"] == 85
+    assert [r["piva"] for r in sc_ver] == ["00000000001"]
+    assert sc_ver[0]["priority_score"] == 55
