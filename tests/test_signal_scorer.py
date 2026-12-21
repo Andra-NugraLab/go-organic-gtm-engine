@@ -122,3 +122,44 @@ def test_explain_account_signals_tiers_and_copy_guardrails(tmp_path):
     assert upsert_account_scores(conn, [r1, r2, r3]) == 3
     assert conn.execute("SELECT COUNT(*) FROM account_scores").fetchone()[0] == 3
     conn.close()
+
+
+def test_explain_account_signals_integrates_fresh_momentum():
+    rec = explain_account_signals(
+        {
+            "piva": "00000000009",
+            "domain": "mom.example.invalid",
+            "sector_cluster": "S3_Machinery_Spec",
+            "estimated_min_eur": 10_000_000,
+            "company_email": "info@mom.example.invalid",
+        },
+        site_signal={"reachable": 1, "has_schema_jsonld": 0, "blocks_ai_crawlers": 0},
+        linkedin_profile={"employee_count": 80},
+        decision_makers=[{"role_title": "Marketing Manager", "source_url": "https://www.linkedin.com/in/test"}],
+        sales_intel={
+            "icp_fit_flag": "MID_B2B_FIT",
+            "why_now": "Sta potenziando il team marketing per espandere i contatti B2B.",
+            "momentum_type": "HIRING_MARKETING_GROWTH",
+            "momentum_summary": "Live careers page: Digital Marketing Manager",
+            "published_at": "",
+            "observed_at": "2026-12-21T16:00:00+00:00",
+            "is_fresh_12m": True,
+        },
+    )
+    assert "FRESH_MOMENTUM" not in rec["missing_enrichment"]
+    assert "CLAYGENT_7_FIELD" not in rec["missing_enrichment"]
+    assert "MOMENTUM_HIRING_MARKETING_GROWTH" in rec["signal_tags"]
+    assert "Fresh momentum HIRING_MARKETING_GROWTH" in str(rec["signal_reasons"])
+    base = explain_account_signals(
+        {
+            "piva": "00000000009",
+            "domain": "mom.example.invalid",
+            "sector_cluster": "S3_Machinery_Spec",
+            "estimated_min_eur": 10_000_000,
+            "company_email": "info@mom.example.invalid",
+        },
+        site_signal={"reachable": 1, "has_schema_jsonld": 0, "blocks_ai_crawlers": 0},
+        linkedin_profile={"employee_count": 80},
+        decision_makers=[{"role_title": "Marketing Manager", "source_url": "https://www.linkedin.com/in/test"}],
+    )
+    assert int(rec["priority_score"]) == min(100, int(base["priority_score"]) + 5)

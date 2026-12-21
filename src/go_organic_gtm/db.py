@@ -103,6 +103,26 @@ CREATE TABLE IF NOT EXISTS account_scores (
     missing_enrichment TEXT NOT NULL DEFAULT '[]',
     scored_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS account_sales_intelligence (
+    piva TEXT PRIMARY KEY,
+    domain TEXT,
+    icp_fit_flag TEXT NOT NULL,
+    fit_reason TEXT NOT NULL,
+    signal_code TEXT NOT NULL,
+    signal_summary TEXT NOT NULL,
+    evidence_date TEXT NOT NULL,
+    signal_source_url TEXT NOT NULL,
+    why_now TEXT NOT NULL,
+    momentum_type TEXT NOT NULL DEFAULT 'NONE',
+    momentum_summary TEXT NOT NULL DEFAULT '',
+    momentum_source_url TEXT NOT NULL DEFAULT '',
+    published_at TEXT NOT NULL DEFAULT '',
+    observed_at TEXT NOT NULL,
+    is_fresh_12m INTEGER NOT NULL DEFAULT 0,
+    intel_source TEXT NOT NULL DEFAULT 'BATCH_E5_HYBRID',
+    enriched_at TEXT NOT NULL
+);
 """
 
 
@@ -459,6 +479,65 @@ def upsert_account_scores(
         outreach_readiness=excluded.outreach_readiness,
         missing_enrichment=excluded.missing_enrichment,
         scored_at=excluded.scored_at
+    """
+    with conn:
+        conn.executemany(sql, rows)
+    return len(rows)
+
+
+def upsert_account_sales_intelligence(
+    conn: sqlite3.Connection,
+    records: Iterable[dict[str, object]],
+) -> int:
+    now = utc_now_iso()
+    rows = [
+        (
+            r["piva"],
+            r.get("domain", "") or "",
+            r["icp_fit_flag"],
+            r["fit_reason"],
+            r["signal_code"],
+            r["signal_summary"],
+            r["evidence_date"],
+            r["signal_source_url"],
+            r["why_now"],
+            r.get("momentum_type", "NONE") or "NONE",
+            r.get("momentum_summary", "") or "",
+            r.get("momentum_source_url", "") or "",
+            r.get("published_at", "") or "",
+            r.get("observed_at", now) or now,
+            int(bool(r.get("is_fresh_12m", False))),
+            r.get("intel_source", "BATCH_E5_HYBRID") or "BATCH_E5_HYBRID",
+            r.get("enriched_at", now) or now,
+        )
+        for r in records
+    ]
+    if not rows:
+        return 0
+    sql = """
+    INSERT INTO account_sales_intelligence (
+        piva, domain, icp_fit_flag, fit_reason, signal_code, signal_summary,
+        evidence_date, signal_source_url, why_now, momentum_type,
+        momentum_summary, momentum_source_url, published_at, observed_at,
+        is_fresh_12m, intel_source, enriched_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(piva) DO UPDATE SET
+        domain=excluded.domain,
+        icp_fit_flag=excluded.icp_fit_flag,
+        fit_reason=excluded.fit_reason,
+        signal_code=excluded.signal_code,
+        signal_summary=excluded.signal_summary,
+        evidence_date=excluded.evidence_date,
+        signal_source_url=excluded.signal_source_url,
+        why_now=excluded.why_now,
+        momentum_type=excluded.momentum_type,
+        momentum_summary=excluded.momentum_summary,
+        momentum_source_url=excluded.momentum_source_url,
+        published_at=excluded.published_at,
+        observed_at=excluded.observed_at,
+        is_fresh_12m=excluded.is_fresh_12m,
+        intel_source=excluded.intel_source,
+        enriched_at=excluded.enriched_at
     """
     with conn:
         conn.executemany(sql, rows)

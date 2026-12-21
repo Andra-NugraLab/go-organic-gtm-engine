@@ -119,6 +119,28 @@ ACCOUNT_SCORE_COLS = [
     "scored_at",
 ]
 
+ACCOUNT_INTEL_COLS = [
+    "piva",
+    "domain",
+    "icp_fit_flag",
+    "fit_reason",
+    "signal_code",
+    "signal_summary",
+    "evidence_date",
+    "signal_source_url",
+    "why_now",
+    "momentum_type",
+    "momentum_summary",
+    "momentum_source_url",
+    "published_at",
+    "observed_at",
+    "is_fresh_12m",
+    "intel_source",
+    "enriched_at",
+]
+
+ACCOUNT_INTEL_BOOL_COLS = ("is_fresh_12m",)
+
 
 def sql_literal(val: object, is_bool: bool = False, is_int: bool = False) -> str:
     if val is None:
@@ -327,6 +349,35 @@ def load_sqlite_account_scores(
     return rows
 
 
+def load_sqlite_account_intel(
+    db_path: Path,
+    limit: int = 0,
+    only_verified: bool = False,
+) -> list[dict[str, object]]:
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_sales_intelligence'"
+    ).fetchone()
+    if not has_table:
+        conn.close()
+        return []
+    where = ""
+    if only_verified:
+        st = ", ".join(f"'{s}'" for s in VERIFIED_STATUSES)
+        where = f"WHERE piva IN (SELECT piva FROM companies WHERE website_resolution_status IN ({st}))"
+    lim = f"LIMIT {int(limit)}" if limit > 0 else ""
+    sql = f"SELECT {', '.join(ACCOUNT_INTEL_COLS)} FROM account_sales_intelligence {where} ORDER BY is_fresh_12m DESC, enriched_at DESC, piva ASC {lim}"
+    rows = []
+    for r in conn.execute(sql).fetchall():
+        d = dict(r)
+        for col in ACCOUNT_INTEL_BOOL_COLS:
+            d[col] = bool(d[col])
+        rows.append(d)
+    conn.close()
+    return rows
+
+
 def sync_table_via_rest(
     rows: list[dict[str, object]],
     table: str,
@@ -378,6 +429,7 @@ def main() -> None:
     parser.add_argument("--sync-dms", action="store_true", help="Also sync decision_makers table (requires 002_add_decision_makers.sql)")
     parser.add_argument("--sync-linkedin", action="store_true", help="Also sync linkedin_company_profiles table (requires 003_add_linkedin_company_profiles.sql)")
     parser.add_argument("--sync-scores", action="store_true", help="Also sync account_scores table (requires 004_add_account_scores.sql)")
+    parser.add_argument("--sync-intel", action="store_true", help="Also sync account_sales_intelligence table (requires 005_add_account_sales_intelligence.sql)")
     args = parser.parse_args()
 
     load_local_env(env_file=args.env_file or None, override=bool(args.env_file))
@@ -424,6 +476,10 @@ def main() -> None:
         if args.sync_scores:
             sc_rows = load_sqlite_account_scores(db_path, limit=args.limit, only_verified=args.only_verified)
             sc_res = sync_table_via_rest(sc_rows, "account_scores", "piva", url, key, batch_size=args.batch_size)
+        intel_res = {"rows_synced": 0, "batches": 0}
+        if args.sync_intel:
+            intel_rows = load_sqlite_account_intel(db_path, limit=args.limit, only_verified=args.only_verified)
+            intel_res = sync_table_via_rest(intel_rows, "account_sales_intelligence", "piva", url, key, batch_size=args.batch_size)
         print(
             json.dumps(
                 {
@@ -435,7 +491,8 @@ def main() -> None:
                     "decision_makers_synced": dm_res["rows_synced"],
                     "linkedin_profiles_synced": li_res["rows_synced"],
                     "account_scores_synced": sc_res["rows_synced"],
-                    "batches": comp_res["batches"] + sig_res["batches"] + dm_res["batches"] + li_res["batches"] + sc_res["batches"],
+                    "account_intel_synced": intel_res["rows_synced"],
+                    "batches": comp_res["batches"] + sig_res["batches"] + dm_res["batches"] + li_res["batches"] + sc_res["batches"] + intel_res["batches"],
                 },
                 indent=2,
             )

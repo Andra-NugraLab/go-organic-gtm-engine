@@ -6,6 +6,7 @@ import pytest
 
 from go_organic_gtm.db import (
     init_db,
+    upsert_account_sales_intelligence,
     upsert_account_scores,
     upsert_companies,
     upsert_linkedin_company_profiles,
@@ -14,6 +15,7 @@ from go_organic_gtm.db import (
 from go_organic_gtm.env import load_local_env
 from go_organic_gtm.sync.supabase_sync import (
     build_upsert_sql,
+    load_sqlite_account_intel,
     load_sqlite_account_scores,
     load_sqlite_companies,
     load_sqlite_linkedin_profiles,
@@ -189,3 +191,63 @@ def test_load_sqlite_linkedin_and_scores_only_verified(tmp_path):
     assert li_ver[0]["employee_count"] == 85
     assert [r["piva"] for r in sc_ver] == ["00000000001"]
     assert sc_ver[0]["priority_score"] == 55
+
+
+def test_load_sqlite_account_intel_only_verified(tmp_path):
+    db_path = tmp_path / "intel_sync.db"
+    conn = init_db(db_path)
+    upsert_companies(conn, [
+        {
+            "piva": "00000000001",
+            "company_name": "VERIFIED S.R.L.",
+            "website_url": "https://verified.example.invalid",
+            "domain": "verified.example.invalid",
+            "website_resolution_status": "PIVA_VERIFIED",
+            "source": "anac_soa_v2",
+        },
+        {
+            "piva": "00000000002",
+            "company_name": "CANDIDATE S.R.L.",
+            "website_url": "https://cand.example.invalid",
+            "domain": "cand.example.invalid",
+            "website_resolution_status": "CANDIDATE_NAME_MATCH",
+            "source": "anac_soa_v2",
+        },
+    ])
+    upsert_account_sales_intelligence(conn, [
+        {
+            "piva": "00000000001",
+            "domain": "verified.example.invalid",
+            "icp_fit_flag": "MID_B2B_FIT",
+            "fit_reason": "Verified Italian B2B industrial manufacturer.",
+            "signal_code": "COMMERCIAL_MOMENTUM",
+            "signal_summary": "HIRING_SALES: Cercasi Sales Manager",
+            "evidence_date": "2026-12-21",
+            "signal_source_url": "https://verified.example.invalid/lavora-con-noi",
+            "why_now": "Sta potenziando la rete commerciale per nuovi clienti B2B.",
+            "momentum_type": "HIRING_SALES",
+            "momentum_summary": "Live careers page: Sales Manager",
+            "momentum_source_url": "https://verified.example.invalid/lavora-con-noi",
+            "published_at": "",
+            "observed_at": "2026-12-21T16:00:00+00:00",
+            "is_fresh_12m": True,
+            "intel_source": "WEBSITE_CAREERS",
+        },
+        {
+            "piva": "00000000002",
+            "domain": "cand.example.invalid",
+            "icp_fit_flag": "MID_B2B_FIT",
+            "fit_reason": "Candidate unverified company.",
+            "signal_code": "AI_SEARCH_SCHEMA_GAP",
+            "signal_summary": "Evergreen site state.",
+            "evidence_date": "EVERGREEN_SITE_STATE",
+            "signal_source_url": "https://cand.example.invalid/",
+            "why_now": "Migliorare la visibilita organica aiuta ad intercettare buyer.",
+            "is_fresh_12m": False,
+        },
+    ])
+    conn.close()
+
+    rows = load_sqlite_account_intel(db_path, only_verified=True)
+    assert [r["piva"] for r in rows] == ["00000000001"]
+    assert rows[0]["is_fresh_12m"] is True

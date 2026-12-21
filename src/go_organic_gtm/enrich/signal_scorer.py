@@ -58,6 +58,8 @@ class ClaySignalRecord(BaseModel):
     icp_fit_flag: Literal["MID_B2B_FIT", "ENTERPRISE_GROUP_CHECK", "LOW_FIT"]
     fit_reason: str = Field(min_length=15, max_length=400)
     signal_code: Literal[
+        "AI_CRAWLER_BLOCKED",
+        "PAID_ADS_ORGANIC_GAP",
         "AI_SEARCH_SCHEMA_GAP",
         "BROCHURE_AGENCY_SITE",
         "COMMERCIAL_MOMENTUM",
@@ -169,6 +171,7 @@ def explain_account_signals(
     site_signal: dict[str, Any] | None = None,
     linkedin_profile: dict[str, Any] | None = None,
     decision_makers: list[dict[str, Any]] | None = None,
+    sales_intel: dict[str, Any] | None = None,
 ) -> dict[str, object]:
     """Build deterministic explainable GTM signal attribution, ICP tier & gap flags."""
     piva = str(company.get("piva") or "").strip()
@@ -303,7 +306,24 @@ def explain_account_signals(
         signal_score = 0
         primary_code = "SITE_UNREACHABLE"
         tags.append("SITE_UNREACHABLE")
-        signal_reasons = "Website unreachable or not yet crawled; verify live domain before outreach."
+        reasons.append("Website unreachable or not yet crawled; verify live domain before outreach.")
+
+    intel = sales_intel or {}
+    has_fresh_momentum_check = bool(str(intel.get("observed_at") or "").strip())
+    has_claygent_7_field = bool(
+        str(intel.get("why_now") or "").strip() and str(intel.get("icp_fit_flag") or "").strip()
+    )
+    momentum_type = str(intel.get("momentum_type") or "NONE").strip()
+    momentum_boost = 0
+    if bool(intel.get("is_fresh_12m")) and momentum_type and momentum_type != "NONE":
+        tags.append(f"MOMENTUM_{momentum_type}")
+        pub_label = str(intel.get("published_at") or "").strip() or "live careers"
+        obs_label = str(intel.get("observed_at") or "").strip()[:10]
+        m_sum = str(intel.get("momentum_summary") or "").replace("\u2014", "-").strip()[:120]
+        obs_part = f", observed {obs_label}" if obs_label else ""
+        reasons.append(f"Fresh momentum {momentum_type} ({pub_label}{obs_part}): {m_sum} (+5)")
+        momentum_boost = 5
+    signal_reasons = "; ".join(reasons)
 
     if has_personal_li_dm and has_email:
         outreach_readiness = "READY_MULTI_CHANNEL"
@@ -326,7 +346,7 @@ def explain_account_signals(
     if has_phone:
         reach_bonus += 2
     reach_bonus = min(reach_bonus, 20)
-    priority_score = max(0, min(100, tier_pts + round(signal_score * 0.45) + reach_bonus))
+    priority_score = max(0, min(100, tier_pts + round(signal_score * 0.45) + reach_bonus + momentum_boost))
 
     missing: list[str] = []
     if not reachable:
@@ -341,8 +361,10 @@ def explain_account_signals(
         missing.append("MARKETING_SALES_DM")
     if not has_personal_li_dm:
         missing.append("PERSONAL_LINKEDIN_DM")
-    missing.append("FRESH_MOMENTUM")
-    missing.append("CLAYGENT_7_FIELD")
+    if not has_fresh_momentum_check:
+        missing.append("FRESH_MOMENTUM")
+    if not has_claygent_7_field:
+        missing.append("CLAYGENT_7_FIELD")
 
     return {
         "piva": piva,
@@ -403,6 +425,15 @@ def score_database_accounts(
             d = dict(r)
             dms_by_piva.setdefault(str(d["piva"]), []).append(d)
 
+    intel_by_piva: dict[str, dict[str, Any]] = {}
+    has_intel = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_sales_intelligence'").fetchone()
+    if has_intel:
+        for r in conn.execute("SELECT * FROM account_sales_intelligence").fetchall():
+            d = dict(r)
+            p = str(d.get("piva") or "").strip()
+            if p:
+                intel_by_piva[p] = d
+
     scored: list[dict[str, object]] = []
     tier_counts: Counter[str] = Counter()
     code_counts: Counter[str] = Counter()
@@ -415,7 +446,13 @@ def score_database_accounts(
         sig = sig_by_piva.get(p) or (sig_by_domain.get(dom) if dom else None)
         li = li_by_piva.get(p) or (li_by_domain.get(dom) if dom else None)
         dms = dms_by_piva.get(p, [])
-        rec = explain_account_signals(c, site_signal=sig, linkedin_profile=li, decision_makers=dms)
+        rec = explain_account_signals(
+            c,
+            site_signal=sig,
+            linkedin_profile=li,
+            decision_makers=dms,
+            sales_intel=intel_by_piva.get(p),
+        )
         scored.append(rec)
         tier_counts[str(rec["icp_tier"])] += 1
         code_counts[str(rec["primary_signal_code"])] += 1
