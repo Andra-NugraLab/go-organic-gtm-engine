@@ -406,6 +406,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=200, help="Max companies to process")
     parser.add_argument("--max-spend-usd", type=float, default=0.30, help="Hard USD spend cap")
     parser.add_argument("--low-balance-floor-usd", type=float, default=LOW_BALANCE_FLOOR_USD, help="Stop before balance falls below this USD floor")
+    parser.add_argument("--domains-file", default="", help="Optional newline-separated domain allowlist (company-headcount mode)")
     parser.add_argument("--workers", type=int, default=8, help="Concurrent worker threads")
     parser.add_argument("--output-report", required=True, help="Aggregate JSON report path")
     args = parser.parse_args()
@@ -414,20 +415,55 @@ def main() -> None:
     conn = init_db(db_path)
 
     if args.mode == "company-headcount":
-        rows = conn.execute(
-            """
-            SELECT c.piva, c.company_name, s.domain, s.linkedin_urls
-            FROM site_signals s
-            JOIN companies c ON c.piva = s.piva
-            LEFT JOIN linkedin_company_profiles lp ON lp.domain = s.domain
-            WHERE c.website_resolution_status IN ('PIVA_VERIFIED', 'LEGACY_VERIFIED', 'PMI_OPEN_DATA')
-              AND lp.domain IS NULL
-              AND s.linkedin_urls IS NOT NULL AND s.linkedin_urls <> '' AND s.linkedin_urls <> '[]'
-            ORDER BY COALESCE(c.estimated_min_eur, 0) DESC, s.signal_score DESC
-            LIMIT ?
-            """,
-            (args.limit * 2,),
-        ).fetchall()
+        allowed_domains: set[str] = set()
+        if args.domains_file:
+            df_path = Path(args.domains_file)
+            if df_path.exists():
+                allowed_domains = {
+                    ln.strip().lower().removeprefix("www.")
+                    for ln in df_path.read_text(encoding="utf-8").splitlines()
+                    if ln.strip()
+                }
+        dom_clause = ""
+        params: list[Any] = []
+        if args.domains_file:
+            if not allowed_domains:
+                rows = []
+            else:
+                ph = ",".join("?" for _ in allowed_domains)
+                dom_clause = f"AND LOWER(s.domain) IN ({ph})"
+                params.extend(sorted(allowed_domains))
+                params.append(args.limit * 2)
+                rows = conn.execute(
+                    f"""
+                    SELECT c.piva, c.company_name, s.domain, s.linkedin_urls
+                    FROM site_signals s
+                    JOIN companies c ON c.piva = s.piva
+                    LEFT JOIN linkedin_company_profiles lp ON lp.domain = s.domain
+                    WHERE c.website_resolution_status IN ('PIVA_VERIFIED', 'LEGACY_VERIFIED', 'PMI_OPEN_DATA')
+                      AND lp.domain IS NULL
+                      AND s.linkedin_urls IS NOT NULL AND s.linkedin_urls <> '' AND s.linkedin_urls <> '[]'
+                      {dom_clause}
+                    ORDER BY COALESCE(c.estimated_min_eur, 0) DESC, s.signal_score DESC
+                    LIMIT ?
+                    """,
+                    tuple(params),
+                ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT c.piva, c.company_name, s.domain, s.linkedin_urls
+                FROM site_signals s
+                JOIN companies c ON c.piva = s.piva
+                LEFT JOIN linkedin_company_profiles lp ON lp.domain = s.domain
+                WHERE c.website_resolution_status IN ('PIVA_VERIFIED', 'LEGACY_VERIFIED', 'PMI_OPEN_DATA')
+                  AND lp.domain IS NULL
+                  AND s.linkedin_urls IS NOT NULL AND s.linkedin_urls <> '' AND s.linkedin_urls <> '[]'
+                ORDER BY COALESCE(c.estimated_min_eur, 0) DESC, s.signal_score DESC
+                LIMIT ?
+                """,
+                (args.limit * 2,),
+            ).fetchall()
         targets: list[dict[str, Any]] = []
         seen_doms: set[str] = set()
         for piva, cname, dom, li_raw in rows:
