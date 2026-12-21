@@ -104,3 +104,62 @@ def test_company_headcount_and_people_enrichment_mocked(tmp_path):
         assert upsert_decision_makers(conn, dms) == 1
 
     conn.close()
+
+
+def test_people_linkedin_multi_persona_both_and_growth_filters():
+    seen_filters: list[dict] = []
+    bal = {"value": 1.0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/wallet/balance":
+            return httpx.Response(200, json={"balance": {"value": bal["value"], "currency": "USD"}})
+        if request.url.path == "/v1/run":
+            body = json.loads(request.content.decode("utf-8"))
+            filt = body["input"]["body"]["filters"]
+            seen_filters.append(filt)
+            bal["value"] = round(bal["value"] - 0.002, 6)
+            if "job_title_role" in filt:
+                person = {
+                    "full_name": "Elena Conti",
+                    "job_title": "Marketing Manager",
+                    "linkedin_url": "linkedin.com/in/elena-conti-demo",
+                    "location_name": "Milan, Italy",
+                }
+            else:
+                person = {
+                    "full_name": "Marco Verdi",
+                    "job_title": "Chief Executive Officer",
+                    "linkedin_url": "linkedin.com/in/marco-verdi-demo",
+                    "location_name": "Milan, Italy",
+                }
+            return httpx.Response(200, json={
+                "status": "COMPLETED",
+                "providerResponse": {"httpStatus": 200},
+                "cost": {"value": 0.002, "currency": "USD"},
+                "output": {"status": "found", "data": [person]},
+            })
+        return httpx.Response(404, json={"error": "not found"})
+
+    transport = httpx.MockTransport(handler)
+    target = [{"piva": "01234560157", "company_name": "TERMOTEST SPA", "domain": "termotest.example.invalid", "linkedin_url": "https://www.linkedin.com/company/termotest-spa"}]
+
+    with MonidClient(api_key="monid_test", budget=MonidBudget(max_calls=5, max_spend_usd=0.10), transport=transport) as client:
+        g_checked: list[str] = []
+        g_dms, gs = run_people_linkedin_batch(
+            client, target, workers=1, per_company_limit=2, pacing_delay_s=0.0, persona="growth", out_checked_pivas=g_checked
+        )
+        assert gs["persona"] == "growth"
+        assert g_checked == ["01234560157"]
+        assert len(g_dms) == 1
+        assert g_dms[0]["source_type"] == "MONID_OUTBOUND_GROWTH"
+        assert g_dms[0]["role_priority"] >= 78
+        assert seen_filters[0]["job_title_role"] == ["marketing", "sales", "partnerships"]
+
+        b_checked: list[str] = []
+        b_dms, bs = run_people_linkedin_batch(
+            client, target, workers=1, per_company_limit=2, pacing_delay_s=0.0, persona="both", out_checked_pivas=b_checked
+        )
+        assert bs["persona"] == "both"
+        assert bs["companies_with_hits"] == 1
+        assert b_checked == ["01234560157"]
+        assert {d["source_type"] for d in b_dms} == {"MONID_OUTBOUND_LINKEDIN", "MONID_OUTBOUND_GROWTH"}

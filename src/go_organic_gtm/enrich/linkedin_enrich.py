@@ -46,6 +46,22 @@ from go_organic_gtm.enrich.monid_client import (
 LOW_BALANCE_FLOOR_USD = 0.10
 LOW_BALANCE_ALERT_USD = 0.15
 
+PERSONA_FILTERS: dict[str, dict[str, Any]] = {
+    "exec": {
+        "filters": {"job_title_levels": ["owner", "cxo"]},
+        "source_type": "MONID_OUTBOUND_LINKEDIN",
+        "min_priority": 90,
+    },
+    "growth": {
+        "filters": {
+            "job_title_role": ["marketing", "sales", "partnerships"],
+            "job_title_levels": ["cxo", "vp", "director", "manager"],
+        },
+        "source_type": "MONID_OUTBOUND_GROWTH",
+        "min_priority": 78,
+    },
+}
+
 
 def _parse_int(val: Any) -> int | None:
     if val is None or isinstance(val, bool):
@@ -188,6 +204,8 @@ def parse_outbound_people_run(
     *,
     piva: str,
     domain: str,
+    source_type: str = "MONID_OUTBOUND_LINKEDIN",
+    min_priority: int = 90,
 ) -> list[dict[str, Any]]:
     inner = raw.get("output") or raw.get("result") or raw.get("data") or {}
     if isinstance(inner, dict):
@@ -210,7 +228,7 @@ def parse_outbound_people_run(
             continue
         full_name = normalize_person_name(raw_name)
         role_title = normalize_role_title(raw_title) if raw_title else "Executive"
-        prio = max(90, role_priority(role_title))
+        prio = max(min_priority, role_priority(role_title))
         loc = str(p.get("location_name") or "").strip()
         snip = _redact_pec_emails(f"{raw_title} | {loc}" if loc else raw_title)[:160]
         dms.append({
@@ -220,7 +238,7 @@ def parse_outbound_people_run(
             "full_name": full_name,
             "role_title": role_title,
             "role_priority": prio,
-            "source_type": "MONID_OUTBOUND_LINKEDIN",
+            "source_type": source_type,
             "source_url": li_url,
             "evidence_snippet": snip,
         })
@@ -306,17 +324,23 @@ def run_people_linkedin_batch(
     per_company_limit: int = 3,
     low_balance_floor_usd: float = LOW_BALANCE_FLOOR_USD,
     pacing_delay_s: float = 0.4,
+    persona: str = "exec",
+    out_checked_pivas: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if persona not in ("exec", "growth", "both"):
+        raise ValueError(f"Unsupported persona: {persona!r}")
+    passes = ["exec", "growth"] if persona == "both" else [persona]
     t0 = time.perf_counter()
     bal_before = client.balance_usd()
     stop_event = threading.Event()
-    all_dms: list[dict[str, Any]] = []
+    best_dms: dict[str, dict[str, Any]] = {}
+    checked_pivas: list[str] = []
     companies_with_hits = 0
     companies_empty = 0
     errors = 0
     stopped_low_balance = False
 
-    def _process_one(t: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    def _run_persona_pass(t: dict[str, Any], pass_name: str) -> tuple[str, list[dict[str, Any]]]:
         if stop_event.is_set():
             return "SKIPPED", []
         est_remaining = bal_before - client.budget.spend_usd
@@ -324,12 +348,13 @@ def run_people_linkedin_batch(
             stop_event.set()
             return "LOW_BALANCE", []
 
+        cfg = PERSONA_FILTERS[pass_name]
         comp_obj: dict[str, str] = {"domain": t["domain"]}
         if t.get("linkedin_url"):
             comp_obj["linkedinUrl"] = str(t["linkedin_url"])
         body = {
             "company": comp_obj,
-            "filters": {"job_title_levels": ["owner", "cxo"]},
+            "filters": cfg["filters"],
             "limit": per_company_limit,
         }
         raw: dict[str, Any] | None = None
@@ -343,7 +368,6 @@ def run_people_linkedin_batch(
                     body=body,
                     estimated_cost_usd=0.002 * per_company_limit,
                 )
-                break
             except MonidBudgetExceeded:
                 stop_event.set()
                 return "BUDGET_CAP", []
@@ -359,29 +383,91 @@ def run_people_linkedin_batch(
             except Exception:
                 return "ERROR", []
 
+            # Handle outbound.dev soft provider 429 returned as HTTP 200 payload
+            prov_status = (raw.get("providerResponse") or {}).get("httpStatus") if isinstance(raw, dict) else None
+            out_obj = (raw.get("output") or {}) if isinstance(raw, dict) else {}
+            retry_after = out_obj.get("retryAfterSeconds") if isinstance(out_obj, dict) else None
+            if (prov_status == 429 or retry_after is not None) and attempt == 0:
+                sleep_s = min(float(retry_after or 3.0), 10.0)
+                if pacing_delay_s > 0:
+                    time.sleep(sleep_s)
+                raw = None
+                continue
+            break
+
         if raw is None:
             return "ERROR", []
+        prov_status = (raw.get("providerResponse") or {}).get("httpStatus") if isinstance(raw, dict) else None
+        if prov_status == 429:
+            return "ERROR", []
 
-        dms = parse_outbound_people_run(raw, piva=t["piva"], domain=t["domain"])
+        dms = parse_outbound_people_run(
+            raw,
+            piva=t["piva"],
+            domain=t["domain"],
+            source_type=cfg["source_type"],
+            min_priority=cfg["min_priority"],
+        )
         return ("HIT", dms) if dms else ("EMPTY", [])
+
+    def _process_one(t: dict[str, Any]) -> tuple[str, str, list[dict[str, Any]]]:
+        company_dms: dict[str, dict[str, Any]] = {}
+        saw_error = False
+        saw_stop = False
+        any_completed = False
+        for pass_name in passes:
+            status, dms = _run_persona_pass(t, pass_name)
+            if status in ("HIT", "EMPTY"):
+                any_completed = True
+                for d in dms:
+                    k = str(d["dm_key"])
+                    if k not in company_dms or int(d["role_priority"]) > int(company_dms[k]["role_priority"]):
+                        company_dms[k] = d
+            elif status == "ERROR":
+                saw_error = True
+            elif status in ("LOW_BALANCE", "BUDGET_CAP"):
+                saw_stop = True
+                break
+            elif status == "SKIPPED":
+                break
+        if company_dms:
+            return t["piva"], "HIT", list(company_dms.values())
+        if saw_stop:
+            return t["piva"], "LOW_BALANCE", []
+        if saw_error and not any_completed:
+            return t["piva"], "ERROR", []
+        if any_completed:
+            return t["piva"], "EMPTY", []
+        return t["piva"], "SKIPPED", []
 
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
         futs = [pool.submit(_process_one, t) for t in targets]
         for fut in as_completed(futs):
-            status, dms = fut.result()
+            piva, status, dms = fut.result()
             if status == "HIT" and dms:
                 companies_with_hits += 1
-                all_dms.extend(dms)
+                checked_pivas.append(piva)
+                for d in dms:
+                    k = str(d["dm_key"])
+                    if k not in best_dms or int(d["role_priority"]) > int(best_dms[k]["role_priority"]):
+                        best_dms[k] = d
             elif status == "EMPTY":
                 companies_empty += 1
+                checked_pivas.append(piva)
             elif status in ("LOW_BALANCE", "BUDGET_CAP"):
                 stopped_low_balance = True
             elif status == "ERROR":
                 errors += 1
 
+    if out_checked_pivas is not None:
+        out_checked_pivas.extend(checked_pivas)
+
+    all_dms = list(best_dms.values())
     bal_after = client.balance_usd()
     summary = {
         "mode": "people-linkedin",
+        "persona": persona,
+        "per_company_limit": per_company_limit,
         "targets_queued": len(targets),
         "companies_with_hits": companies_with_hits,
         "companies_empty": companies_empty,
@@ -389,6 +475,7 @@ def run_people_linkedin_batch(
         "stopped_early_budget_or_floor": stopped_low_balance,
         "hit_rate_pct": round(100.0 * companies_with_hits / max(1, companies_with_hits + companies_empty + errors), 1),
         "total_people_linkedin_extracted": len(all_dms),
+        "checked_pivas_count": len(checked_pivas),
         "elapsed_seconds": round(time.perf_counter() - t0, 2),
         "balance_before_usd": bal_before,
         "balance_after_usd": bal_after,
@@ -407,6 +494,9 @@ def main() -> None:
     parser.add_argument("--max-spend-usd", type=float, default=0.30, help="Hard USD spend cap")
     parser.add_argument("--low-balance-floor-usd", type=float, default=LOW_BALANCE_FLOOR_USD, help="Stop before balance falls below this USD floor")
     parser.add_argument("--domains-file", default="", help="Optional newline-separated domain allowlist (company-headcount mode)")
+    parser.add_argument("--persona", default="exec", choices=["exec", "growth", "both"], help="Decision-maker persona filter (people-linkedin mode)")
+    parser.add_argument("--per-company-limit", type=int, default=2, help="People per company per persona call (1..5)")
+    parser.add_argument("--checkpoint-file", default="", help="Optional JSON checkpoint file storing checked_pivas (people-linkedin mode)")
     parser.add_argument("--workers", type=int, default=8, help="Concurrent worker threads")
     parser.add_argument("--output-report", required=True, help="Aggregate JSON report path")
     args = parser.parse_args()
@@ -497,49 +587,83 @@ def main() -> None:
         upserted = upsert_decision_makers(conn, dms)
         summary["decision_makers_upserted"] = upserted
     else:
+        per_limit = max(1, min(5, int(args.per_company_limit)))
+        checked_set: set[str] = set()
+        cp_path = Path(args.checkpoint_file) if args.checkpoint_file else None
+        if cp_path and cp_path.exists():
+            try:
+                cp_data = json.loads(cp_path.read_text(encoding="utf-8"))
+                vals = cp_data.get("checked_pivas", []) if isinstance(cp_data, dict) else []
+                checked_set = {str(p).strip() for p in vals if str(p).strip()}
+            except Exception:
+                checked_set = set()
+
+        excl_source = "MONID_OUTBOUND_GROWTH" if args.persona == "growth" else "MONID_OUTBOUND_LINKEDIN"
+        has_scores = bool(
+            conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_scores'").fetchone()
+        )
+        score_join = "LEFT JOIN account_scores a ON a.piva = c.piva" if has_scores else ""
+        score_order = "COALESCE(a.priority_score, 0) DESC," if has_scores else ""
+
         rows = conn.execute(
-            """
+            f"""
             SELECT c.piva, c.company_name, s.domain,
                    COALESCE(lp.linkedin_url, '') AS lp_url,
                    s.linkedin_urls
             FROM site_signals s
             JOIN companies c ON c.piva = s.piva
             LEFT JOIN linkedin_company_profiles lp ON lp.domain = s.domain
+            {score_join}
             WHERE c.website_resolution_status IN ('PIVA_VERIFIED', 'LEGACY_VERIFIED', 'PMI_OPEN_DATA')
               AND s.reachable = 1
               AND c.piva NOT IN (
-                  SELECT DISTINCT piva FROM decision_makers WHERE source_type = 'MONID_OUTBOUND_LINKEDIN'
+                  SELECT DISTINCT piva FROM decision_makers WHERE source_type = ?
               )
               AND (
                   (lp.linkedin_url IS NOT NULL AND lp.linkedin_url <> '')
                   OR (s.linkedin_urls IS NOT NULL AND s.linkedin_urls <> '' AND s.linkedin_urls <> '[]')
               )
-            ORDER BY COALESCE(lp.employee_count, 0) DESC,
+            ORDER BY {score_order}
+                     COALESCE(lp.employee_count, 0) DESC,
                      COALESCE(c.estimated_min_eur, 0) DESC,
                      COALESCE(s.signal_score, 0) DESC
-            LIMIT ?
             """,
-            (args.limit,),
+            (excl_source,),
         ).fetchall()
         targets = []
         for piva, cname, dom, lp_url, li_raw in rows:
+            piva_s = str(piva).strip()
+            if not piva_s or piva_s in checked_set:
+                continue
             li_url = lp_url
             if not li_url:
                 slug = extract_linkedin_company_slug(li_raw)
                 if slug:
                     li_url = f"https://www.linkedin.com/company/{slug}"
-            targets.append({"piva": piva, "company_name": cname, "domain": dom, "linkedin_url": li_url})
+            targets.append({"piva": piva_s, "company_name": cname, "domain": dom, "linkedin_url": li_url})
+            if len(targets) >= args.limit:
+                break
 
-        budget = MonidBudget(max_calls=max(1, len(targets)), max_spend_usd=args.max_spend_usd)
+        calls_per_target = 2 if args.persona == "both" else 1
+        budget = MonidBudget(max_calls=max(1, len(targets) * calls_per_target), max_spend_usd=args.max_spend_usd)
+        newly_checked: list[str] = []
         with MonidClient(budget=budget, timeout_s=50.0) as client:
             dms, summary = run_people_linkedin_batch(
                 client,
                 targets,
                 workers=args.workers,
+                per_company_limit=per_limit,
                 low_balance_floor_usd=args.low_balance_floor_usd,
+                persona=args.persona,
+                out_checked_pivas=newly_checked,
             )
         upserted = upsert_decision_makers(conn, dms)
         summary["decision_makers_upserted"] = upserted
+        if cp_path:
+            checked_set.update(newly_checked)
+            cp_path.parent.mkdir(parents=True, exist_ok=True)
+            cp_path.write_text(json.dumps({"checked_pivas": sorted(checked_set)}, indent=2), encoding="utf-8")
+            summary["checkpoint_total_checked"] = len(checked_set)
 
     conn.close()
     out = Path(args.output_report)
