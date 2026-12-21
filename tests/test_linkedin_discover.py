@@ -101,6 +101,72 @@ def test_pick_verified_linkedin_url_precision_rules():
     )
     assert res_collision is None
 
+    # 6. Snippet-only city mention rejected (unrelated slug)
+    res_snippet_only = pick_verified_linkedin_url(
+        [
+            {
+                "link": "https://it.linkedin.com/company/unrelated-heli-srl",
+                "title": "Unrelated Heli S.r.l. | LinkedIn",
+                "snippet": "Headquartered near Borgoest, Italy.",
+            }
+        ],
+        company_name="BORGOEST S.R.L.",
+        domain="borgoest.com",
+        region="Lazio",
+    )
+    assert res_snippet_only is None
+
+    # 7. Short slugs (<4 alnum chars) rejected
+    for short_slug in ("fa", "off"):
+        assert (
+            pick_verified_linkedin_url(
+                [
+                    {
+                        "link": f"https://it.linkedin.com/company/{short_slug}",
+                        "title": f"{short_slug.upper()} S.p.A. | LinkedIn",
+                        "snippet": f"Visita {short_slug}tech.it Italia",
+                    }
+                ],
+                company_name=f"{short_slug.upper()} TECH S.P.A.",
+                domain=f"{short_slug}tech.it",
+                region="Veneto",
+            )
+            is None
+        )
+
+    # 8. Foreign subsidiary slugs rejected
+    for bad_slug in ("alfa-north-america", "alfagroupuk"):
+        assert (
+            pick_verified_linkedin_url(
+                [
+                    {
+                        "link": f"https://www.linkedin.com/company/{bad_slug}",
+                        "title": "Alfa S.r.l. | LinkedIn",
+                        "snippet": "alfagroup.it Italia",
+                    }
+                ],
+                company_name="ALFA S.R.L.",
+                domain="alfagroup.it",
+                region="Lombardia",
+            )
+            is None
+        )
+
+    # 9. Shared-surname prefix collision rejected
+    res_prefix = pick_verified_linkedin_url(
+        [
+            {
+                "link": "https://it.linkedin.com/company/enrico-alfa-spa",
+                "title": "Enrico Alfa S.p.A. | LinkedIn",
+                "snippet": "Azienda storica di Milano, Italia.",
+            }
+        ],
+        company_name="ALFA S.R.L.",
+        domain="alfasrl.it",
+        region="Emilia-Romagna",
+    )
+    assert res_prefix is None
+
 
 def test_merge_linkedin_urls_and_checkpoint(tmp_path):
     db_path = tmp_path / "discover.db"

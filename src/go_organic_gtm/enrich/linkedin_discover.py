@@ -44,6 +44,11 @@ BLOCKED_LINKEDIN_SLUGS = frozenset({
     "mycompany", "setup", "unavailable",
 })
 
+BLOCKED_SLUG_SUBSTR_RE = re.compile(
+    r"(?:^|-)(?:north-america|usa|us|uk|groupuk|ance|confindustria|hotel|cinema|circuito)(?:$|-)|groupuk$",
+    re.I,
+)
+
 ITALIAN_CONTEXT_RE = re.compile(
     r"\b(?:italia|italy|s\.?\s*r\.?\s*l\.?|s\.?\s*p\.?\s*a\.?|milano|roma|torino|bologna|"
     r"napoli|firenze|veneto|lombardia|piemonte|lazio|emilia|toscana|puglia|campania|"
@@ -111,12 +116,34 @@ def pick_verified_linkedin_url(
     blocked = claimed_slugs or set()
     dom_low = (domain or "").strip().lower().removeprefix("www.")
     sld = _sld(dom_low)
-    sld_ok = len(sld) >= 5 and sld not in GENERIC_STOPWORDS
+    sld_core = re.sub(r"(?:srls|srl|spa|group|italia)$", "", sld)
+    if len(sld_core) < 4:
+        sld_core = sld
+    sld_ok = len(sld_core) >= 4 and sld_core not in GENERIC_STOPWORDS
 
+    company_tokens = extract_clean_tokens(company_name)
     distinctive = [
-        t for t in extract_clean_tokens(company_name)
+        t for t in company_tokens
         if t not in GENERIC_STOPWORDS and len(t) >= 3
     ]
+
+    anchor_prefixes: set[str] = set()
+    if sld_ok:
+        anchor_prefixes.add(re.sub(r"[^a-z0-9]", "", sld_core))
+    if company_tokens:
+        t0 = company_tokens[0]
+        if len(t0) >= 4 and t0 not in GENERIC_STOPWORDS:
+            anchor_prefixes.add(t0)
+        elif len(company_tokens) >= 2:
+            pair = company_tokens[0] + company_tokens[1]
+            if len(pair) >= 4:
+                anchor_prefixes.add(pair)
+    if distinctive and (
+        (len(distinctive) >= 2 and len(distinctive[0]) >= 5)
+        or (company_tokens and company_tokens[0] in GENERIC_STOPWORDS)
+    ):
+        anchor_prefixes.add(distinctive[0])
+    anchor_prefixes = {p for p in anchor_prefixes if len(p) >= 4}
 
     for item in organic_results:
         link = str(item.get("link") or "").strip()
@@ -131,23 +158,35 @@ def pick_verified_linkedin_url(
         slug_low = slug.lower()
         if slug_low in BLOCKED_LINKEDIN_SLUGS or slug_low in blocked:
             continue
+        if BLOCKED_SLUG_SUBSTR_RE.search(slug_low):
+            continue
+        slug_alnum = re.sub(r"[^a-z0-9]", "", slug_low)
+        if len(slug_alnum) < 4:
+            continue
         canonical_url = f"https://www.linkedin.com/company/{slug_low}"
 
         title = str(item.get("title") or "")
         snippet = str(item.get("snippet") or "")
         title_low = fold_ascii(title).lower()
         snippet_low = fold_ascii(snippet).lower()
-        slug_alnum = re.sub(r"[^a-z0-9]", "", slug_low)
-        title_alnum = re.sub(r"[^a-z0-9]", "", title_low)
+        slug_anchored = any(slug_alnum.startswith(pref) for pref in anchor_prefixes)
 
-        # Check A: Strong domain or distinctive SLD match
+        # Check A: Full domain explicitly listed in snippet + brand anchor in slug
         if dom_low and dom_low in snippet_low:
-            return canonical_url, slug_low, "DOMAIN_IN_SNIPPET"
-        if sld_ok and (
-            sld in slug_alnum
-            or sld in title_alnum
-            or re.search(rf"\b{re.escape(sld)}\b", snippet_low)
-        ):
+            has_domain_or_brand_in_slug = (
+                slug_anchored
+                or (len(sld_core) >= 4 and sld_core in slug_alnum)
+                or any(len(t) >= 5 and t in slug_alnum for t in distinctive)
+            )
+            if has_domain_or_brand_in_slug:
+                return canonical_url, slug_low, "DOMAIN_IN_SNIPPET"
+            continue
+
+        # All non-domain matches require slug-start anchor (blocks snippet-only & prefix collisions)
+        if not slug_anchored:
+            continue
+
+        if sld_ok and (slug_alnum.startswith(sld_core) or sld in slug_alnum):
             return canonical_url, slug_low, "SLD_BRAND_MATCH"
 
         # Check B: Distinctive company-name tokens + Italian context
