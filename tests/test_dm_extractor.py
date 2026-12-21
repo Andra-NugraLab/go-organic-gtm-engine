@@ -87,6 +87,13 @@ def test_false_positive_heading_rejection_and_dedup():
     assert is_valid_person_name("Membro Cda") is False
     assert is_valid_person_name("Easy Lift") is False
     assert is_valid_person_name("Pizzeria Alfa") is False
+    assert is_valid_person_name("Account Senior") is False
+    assert is_valid_person_name("Rivedi Consenso") is False
+    assert is_valid_person_name("Certificate Of Registration") is False
+    assert is_valid_person_name("Rome Branch") is False
+    assert is_valid_person_name("Il Sole") is False
+    assert is_valid_person_name("Best Company") is False
+    assert is_valid_person_name("Geschaftsfuhrer Gmbh") is False
     assert is_valid_person_name("Mario Rossi") is True
 
 
@@ -197,6 +204,8 @@ def test_lowercase_prose_and_certifier_signatures_rejected():
     Jordan Example CEO, MediaOptions.com
     Alex Architect CEO Maiko Architecture
     Alex Dummy Ceo Industry's standard dummy text
+    Brish Jhonson CEO Demo Template
+    Amtivo.ie Certificate Director Alex Signatory
     """
     dms = extract_dms_from_text(
         text,
