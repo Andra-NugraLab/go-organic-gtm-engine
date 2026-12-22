@@ -9,15 +9,19 @@ from go_organic_gtm.db import (
     upsert_account_sales_intelligence,
     upsert_account_scores,
     upsert_companies,
+    upsert_decision_makers,
     upsert_linkedin_company_profiles,
     upsert_site_signals,
 )
 from go_organic_gtm.env import load_local_env
 from go_organic_gtm.sync.supabase_sync import (
+    COMPANY_COLS,
+    DECISION_MAKER_COLS,
     build_upsert_sql,
     load_sqlite_account_intel,
     load_sqlite_account_scores,
     load_sqlite_companies,
+    load_sqlite_decision_makers,
     load_sqlite_linkedin_profiles,
     load_sqlite_site_signals,
 )
@@ -251,3 +255,48 @@ def test_load_sqlite_account_intel_only_verified(tmp_path):
     rows = load_sqlite_account_intel(db_path, only_verified=True)
     assert [r["piva"] for r in rows] == ["00000000001"]
     assert rows[0]["is_fresh_12m"] is True
+
+
+def test_load_sqlite_dm_contact_fields_and_nullable_verified_at(tmp_path):
+    assert "email_verification_status" in COMPANY_COLS
+    assert "email_verified_at" in COMPANY_COLS
+    assert {"dm_email", "dm_phone", "dm_linkedin_url", "email_verification_status", "email_verified_at", "contact_source"} <= set(DECISION_MAKER_COLS)
+
+    db_path = tmp_path / "dm_sync.db"
+    conn = init_db(db_path)
+    upsert_companies(conn, [{
+        "piva": "00000000001",
+        "company_name": "VERIFIED S.R.L.",
+        "website_url": "https://verified.example.invalid",
+        "domain": "verified.example.invalid",
+        "website_resolution_status": "PIVA_VERIFIED",
+        "email_verification_status": "CATCH_ALL",
+        "email_verified_at": "",
+        "source": "anac_soa_v2",
+    }])
+    upsert_decision_makers(conn, [{
+        "dm_key": "00000000001::mario rossi",
+        "piva": "00000000001",
+        "domain": "verified.example.invalid",
+        "full_name": "Mario Rossi",
+        "role_title": "CEO",
+        "role_priority": 95,
+        "source_type": "MONID_OUTBOUND_LINKEDIN",
+        "source_url": "https://www.linkedin.com/in/mario-rossi",
+        "dm_email": "mario@verified.example.invalid",
+        "dm_phone": "+39 02 1234567",
+        "dm_linkedin_url": "https://www.linkedin.com/in/mario-rossi",
+        "email_verification_status": "VALID",
+        "email_verified_at": "2026-11-18T00:00:00+00:00",
+        "contact_source": "EMAILABLE_TRACK_B",
+    }])
+    conn.close()
+
+    comps = load_sqlite_companies(db_path, only_verified=True)
+    assert comps[0]["email_verification_status"] == "CATCH_ALL"
+    assert comps[0]["email_verified_at"] is None
+    dms = load_sqlite_decision_makers(db_path, only_verified=True)
+    assert dms[0]["dm_email"] == "mario@verified.example.invalid"
+    assert dms[0]["email_verification_status"] == "VALID"
+    assert dms[0]["email_verified_at"] == "2026-11-18T00:00:00+00:00"
+    assert dms[0]["contact_source"] == "EMAILABLE_TRACK_B"

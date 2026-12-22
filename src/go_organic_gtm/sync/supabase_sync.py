@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from go_organic_gtm.db import PEC_EMAIL_RE, normalize_verification_status, sanitize_dm_email
 from go_organic_gtm.env import load_local_env
 
 VERIFIED_STATUSES = ("PIVA_VERIFIED", "LEGACY_VERIFIED", "PMI_OPEN_DATA")
@@ -41,6 +42,8 @@ COMPANY_COLS = [
     "phone_type",
     "website_resolution_status",
     "website_match_confidence",
+    "email_verification_status",
+    "email_verified_at",
     "source",
     "created_at",
     "updated_at",
@@ -84,6 +87,12 @@ DECISION_MAKER_COLS = [
     "source_type",
     "source_url",
     "evidence_snippet",
+    "dm_email",
+    "dm_phone",
+    "dm_linkedin_url",
+    "email_verification_status",
+    "email_verified_at",
+    "contact_source",
     "extracted_at",
 ]
 
@@ -178,6 +187,8 @@ def build_upsert_sql(rows: list[dict[str, object]]) -> str:
             sql_literal(r.get("phone_type", "")),
             sql_literal(r.get("website_resolution_status", "PENDING")),
             sql_literal(r.get("website_match_confidence", "")),
+            sql_literal(normalize_verification_status(r.get("email_verification_status"))),
+            sql_literal(str(r.get("email_verified_at") or "").strip() or None),
             sql_literal(r.get("source", "")),
             sql_literal(r.get("created_at")),
             sql_literal(r.get("updated_at")),
@@ -206,6 +217,8 @@ def build_upsert_sql(rows: list[dict[str, object]]) -> str:
         "  phone_type = COALESCE(NULLIF(EXCLUDED.phone_type, ''), public.companies.phone_type),\n"
         "  website_resolution_status = CASE WHEN NULLIF(EXCLUDED.website_url, '') IS NOT NULL THEN EXCLUDED.website_resolution_status ELSE public.companies.website_resolution_status END,\n"
         "  website_match_confidence = COALESCE(NULLIF(EXCLUDED.website_match_confidence, ''), public.companies.website_match_confidence),\n"
+        "  email_verification_status = CASE WHEN EXCLUDED.email_verification_status <> 'UNVERIFIED' THEN EXCLUDED.email_verification_status ELSE public.companies.email_verification_status END,\n"
+        "  email_verified_at = COALESCE(EXCLUDED.email_verified_at, public.companies.email_verified_at),\n"
         "  updated_at = EXCLUDED.updated_at;"
     )
 
@@ -226,12 +239,21 @@ def load_sqlite_companies(
         clauses.append(f"website_resolution_status IN ({st})")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     lim = f"LIMIT {int(limit)}" if limit > 0 else ""
-    sql = f"SELECT {', '.join(COMPANY_COLS)} FROM companies {where} ORDER BY estimated_min_eur DESC, piva ASC {lim}"
+    existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(companies)").fetchall()}
+    sel_parts = [
+        c if c in existing_cols else (
+            "'UNVERIFIED' AS email_verification_status" if c == "email_verification_status" else "NULL AS email_verified_at"
+        )
+        for c in COMPANY_COLS
+    ]
+    sql = f"SELECT {', '.join(sel_parts)} FROM companies {where} ORDER BY estimated_min_eur DESC, piva ASC {lim}"
     rows = []
     for r in conn.execute(sql).fetchall():
         d = dict(r)
         d["is_consortium"] = bool(d["is_consortium"])
         d["estimated_min_eur"] = int(d["estimated_min_eur"] or 0)
+        d["email_verification_status"] = normalize_verification_status(d.get("email_verification_status"))
+        d["email_verified_at"] = str(d.get("email_verified_at") or "").strip() or None
         rows.append(d)
     conn.close()
     return rows
@@ -280,11 +302,28 @@ def load_sqlite_decision_makers(
         st = ", ".join(f"'{s}'" for s in VERIFIED_STATUSES)
         where = f"WHERE piva IN (SELECT piva FROM companies WHERE website_resolution_status IN ({st}))"
     lim = f"LIMIT {int(limit)}" if limit > 0 else ""
-    sql = f"SELECT {', '.join(DECISION_MAKER_COLS)} FROM decision_makers {where} ORDER BY role_priority DESC, dm_key ASC {lim}"
+    existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(decision_makers)").fetchall()}
+    sel_parts = []
+    for c in DECISION_MAKER_COLS:
+        if c in existing_cols:
+            sel_parts.append(c)
+        elif c == "email_verification_status":
+            sel_parts.append("'UNVERIFIED' AS email_verification_status")
+        elif c == "email_verified_at":
+            sel_parts.append("NULL AS email_verified_at")
+        else:
+            sel_parts.append(f"'' AS {c}")
+    sql = f"SELECT {', '.join(sel_parts)} FROM decision_makers {where} ORDER BY role_priority DESC, dm_key ASC {lim}"
     rows = []
     for r in conn.execute(sql).fetchall():
         d = dict(r)
         d["role_priority"] = int(d["role_priority"] or 0)
+        d["dm_email"] = sanitize_dm_email(d.get("dm_email"))
+        d["dm_phone"] = str(d.get("dm_phone") or "").strip()
+        d["dm_linkedin_url"] = str(d.get("dm_linkedin_url") or "").strip()
+        d["email_verification_status"] = normalize_verification_status(d.get("email_verification_status"))
+        d["email_verified_at"] = str(d.get("email_verified_at") or "").strip() or None
+        d["contact_source"] = str(d.get("contact_source") or "").strip()
         rows.append(d)
     conn.close()
     return rows
@@ -430,9 +469,11 @@ def main() -> None:
     parser.add_argument("--sync-linkedin", action="store_true", help="Also sync linkedin_company_profiles table (requires 003_add_linkedin_company_profiles.sql)")
     parser.add_argument("--sync-scores", action="store_true", help="Also sync account_scores table (requires 004_add_account_scores.sql)")
     parser.add_argument("--sync-intel", action="store_true", help="Also sync account_sales_intelligence table (requires 005_add_account_sales_intelligence.sql)")
+    parser.add_argument("--dry-run", action="store_true", help="Build and audit payloads without writing to Supabase (also honors DRY_RUN=true)")
     args = parser.parse_args()
 
     load_local_env(env_file=args.env_file or None, override=bool(args.env_file))
+    dry_run = bool(args.dry_run) or os.getenv("DRY_RUN", "").strip().lower() in ("1", "true", "yes")
 
     db_path = Path(args.db)
     rows = load_sqlite_companies(
@@ -456,30 +497,55 @@ def main() -> None:
     if args.via_rest:
         url = os.getenv("SUPABASE_URL", "").strip()
         key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-        if not url or not key:
+        if not dry_run and (not url or not key):
             raise SystemExit("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY environment variables (or .env) first.")
-        target_host = urlparse(url).hostname or ""
+        target_host = urlparse(url).hostname or "" if url else "dry_run_no_host"
+        sig_rows = load_sqlite_site_signals(db_path, limit=args.limit, only_verified=args.only_verified) if not args.companies_only else []
+        dm_rows = load_sqlite_decision_makers(db_path, limit=args.limit, only_verified=args.only_verified) if args.sync_dms else []
+        li_rows = load_sqlite_linkedin_profiles(db_path, limit=args.limit, only_verified=args.only_verified) if args.sync_linkedin else []
+        sc_rows = load_sqlite_account_scores(db_path, limit=args.limit, only_verified=args.only_verified) if args.sync_scores else []
+        intel_rows = load_sqlite_account_intel(db_path, limit=args.limit, only_verified=args.only_verified) if args.sync_intel else []
+
+        if dry_run:
+            status_counts: dict[str, int] = {}
+            for r in dm_rows:
+                st = str(r.get("email_verification_status") or "UNVERIFIED")
+                status_counts[st] = status_counts.get(st, 0) + 1
+            pec_leaks = {
+                "companies_company_email": sum(1 for r in rows if PEC_EMAIL_RE.search(str(r.get("company_email") or ""))),
+                "decision_makers_dm_email": sum(1 for r in dm_rows if PEC_EMAIL_RE.search(str(r.get("dm_email") or ""))),
+            }
+            print(
+                json.dumps(
+                    {
+                        "mode": "dry_run",
+                        "target_host": target_host,
+                        "only_verified": args.only_verified,
+                        "companies_planned": len(rows),
+                        "site_signals_planned": len(sig_rows),
+                        "decision_makers_planned": len(dm_rows),
+                        "linkedin_profiles_planned": len(li_rows),
+                        "account_scores_planned": len(sc_rows),
+                        "account_intel_planned": len(intel_rows),
+                        "dm_contact_stats": {
+                            "dm_email_filled": sum(1 for r in dm_rows if r.get("dm_email")),
+                            "dm_phone_filled": sum(1 for r in dm_rows if r.get("dm_phone")),
+                            "dm_linkedin_url_filled": sum(1 for r in dm_rows if r.get("dm_linkedin_url")),
+                            "by_email_verification_status": status_counts,
+                        },
+                        "pec_leaks": pec_leaks,
+                    },
+                    indent=2,
+                )
+            )
+            return
+
         comp_res = sync_table_via_rest(rows, "companies", "piva", url, key, batch_size=args.batch_size)
-        sig_res = {"rows_synced": 0, "batches": 0}
-        if not args.companies_only:
-            sig_rows = load_sqlite_site_signals(db_path, limit=args.limit, only_verified=args.only_verified)
-            sig_res = sync_table_via_rest(sig_rows, "site_signals", "domain", url, key, batch_size=args.batch_size)
-        dm_res = {"rows_synced": 0, "batches": 0}
-        if args.sync_dms:
-            dm_rows = load_sqlite_decision_makers(db_path, limit=args.limit, only_verified=args.only_verified)
-            dm_res = sync_table_via_rest(dm_rows, "decision_makers", "dm_key", url, key, batch_size=args.batch_size)
-        li_res = {"rows_synced": 0, "batches": 0}
-        if args.sync_linkedin:
-            li_rows = load_sqlite_linkedin_profiles(db_path, limit=args.limit, only_verified=args.only_verified)
-            li_res = sync_table_via_rest(li_rows, "linkedin_company_profiles", "domain", url, key, batch_size=args.batch_size)
-        sc_res = {"rows_synced": 0, "batches": 0}
-        if args.sync_scores:
-            sc_rows = load_sqlite_account_scores(db_path, limit=args.limit, only_verified=args.only_verified)
-            sc_res = sync_table_via_rest(sc_rows, "account_scores", "piva", url, key, batch_size=args.batch_size)
-        intel_res = {"rows_synced": 0, "batches": 0}
-        if args.sync_intel:
-            intel_rows = load_sqlite_account_intel(db_path, limit=args.limit, only_verified=args.only_verified)
-            intel_res = sync_table_via_rest(intel_rows, "account_sales_intelligence", "piva", url, key, batch_size=args.batch_size)
+        sig_res = sync_table_via_rest(sig_rows, "site_signals", "domain", url, key, batch_size=args.batch_size) if sig_rows else {"rows_synced": 0, "batches": 0}
+        dm_res = sync_table_via_rest(dm_rows, "decision_makers", "dm_key", url, key, batch_size=args.batch_size) if dm_rows else {"rows_synced": 0, "batches": 0}
+        li_res = sync_table_via_rest(li_rows, "linkedin_company_profiles", "domain", url, key, batch_size=args.batch_size) if li_rows else {"rows_synced": 0, "batches": 0}
+        sc_res = sync_table_via_rest(sc_rows, "account_scores", "piva", url, key, batch_size=args.batch_size) if sc_rows else {"rows_synced": 0, "batches": 0}
+        intel_res = sync_table_via_rest(intel_rows, "account_sales_intelligence", "piva", url, key, batch_size=args.batch_size) if intel_rows else {"rows_synced": 0, "batches": 0}
         print(
             json.dumps(
                 {

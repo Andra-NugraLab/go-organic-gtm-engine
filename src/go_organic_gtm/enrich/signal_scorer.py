@@ -228,7 +228,11 @@ def explain_account_signals(
 
     dms = decision_makers or []
     has_any_dm = len(dms) > 0
-    has_personal_li_dm = any("linkedin.com/in/" in str(d.get("source_url") or "").lower() for d in dms)
+    has_personal_li_dm = any(
+        "linkedin.com/in/" in str(d.get("dm_linkedin_url") or "").lower()
+        or "linkedin.com/in/" in str(d.get("source_url") or "").lower()
+        for d in dms
+    )
     has_mkt_sales_dm = any(
         any(k in str(d.get("role_title") or "").lower() for k in MKT_SALES_ROLE_KEYWORDS)
         for d in dms
@@ -421,7 +425,9 @@ def score_database_accounts(
     dms_by_piva: dict[str, list[dict[str, Any]]] = {}
     has_dm = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decision_makers'").fetchone()
     if has_dm:
-        for r in conn.execute("SELECT piva, role_title, source_url, source_type FROM decision_makers").fetchall():
+        dm_cols = {r[1] for r in conn.execute("PRAGMA table_info(decision_makers)").fetchall()}
+        li_sel = "dm_linkedin_url" if "dm_linkedin_url" in dm_cols else "'' AS dm_linkedin_url"
+        for r in conn.execute(f"SELECT piva, role_title, source_url, source_type, {li_sel} FROM decision_makers").fetchall():
             d = dict(r)
             dms_by_piva.setdefault(str(d["piva"]), []).append(d)
 

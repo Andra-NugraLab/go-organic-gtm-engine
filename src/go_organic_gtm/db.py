@@ -2,10 +2,43 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
+
+EMAIL_VERIFICATION_STATUSES = frozenset({
+    "UNVERIFIED",
+    "VALID",
+    "CATCH_ALL",
+    "INVALID",
+    "SUPPRESSED",
+})
+
+PEC_EMAIL_RE = re.compile(
+    r"(?:@[^\s@]*\bpec\b|@pec[-.]|@(?:legalmail|postecert|arubapec|gigapec|lamiapec|prontopec|infopec)\.|prontopec|gpdp\.it)",
+    re.I,
+)
+
+
+def sanitize_dm_email(val: object) -> str:
+    """Return lowercased non-PEC email or empty string if invalid/PEC."""
+    s = str(val or "").strip().lower()
+    if not s or "@" not in s or any(ch.isspace() for ch in s):
+        return ""
+    if PEC_EMAIL_RE.search(s):
+        return ""
+    local, _, dom = s.partition("@")
+    if not local or "." not in dom:
+        return ""
+    return s
+
+
+def normalize_verification_status(val: object) -> str:
+    """Normalize verification status into allowed enum values."""
+    s = str(val or "").strip().upper()
+    return s if s in EMAIL_VERIFICATION_STATUSES else "UNVERIFIED"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS companies (
@@ -28,6 +61,8 @@ CREATE TABLE IF NOT EXISTS companies (
     phone_type TEXT,
     website_resolution_status TEXT NOT NULL DEFAULT 'PENDING',
     website_match_confidence TEXT DEFAULT '',
+    email_verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED',
+    email_verified_at TEXT,
     source TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -69,6 +104,12 @@ CREATE TABLE IF NOT EXISTS decision_makers (
     source_type TEXT NOT NULL,
     source_url TEXT NOT NULL,
     evidence_snippet TEXT,
+    dm_email TEXT NOT NULL DEFAULT '',
+    dm_phone TEXT NOT NULL DEFAULT '',
+    dm_linkedin_url TEXT NOT NULL DEFAULT '',
+    email_verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED',
+    email_verified_at TEXT,
+    contact_source TEXT NOT NULL DEFAULT '',
     extracted_at TEXT NOT NULL
 );
 
@@ -141,6 +182,24 @@ def init_db(db_path: Path) -> sqlite3.Connection:
         conn.execute("ALTER TABLE companies ADD COLUMN website_resolution_status TEXT NOT NULL DEFAULT 'PENDING'")
     if "website_match_confidence" not in cols:
         conn.execute("ALTER TABLE companies ADD COLUMN website_match_confidence TEXT DEFAULT ''")
+    if "email_verification_status" not in cols:
+        conn.execute("ALTER TABLE companies ADD COLUMN email_verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED'")
+    if "email_verified_at" not in cols:
+        conn.execute("ALTER TABLE companies ADD COLUMN email_verified_at TEXT")
+
+    dm_cols = {row[1] for row in conn.execute("PRAGMA table_info(decision_makers)").fetchall()}
+    if "dm_email" not in dm_cols:
+        conn.execute("ALTER TABLE decision_makers ADD COLUMN dm_email TEXT NOT NULL DEFAULT ''")
+    if "dm_phone" not in dm_cols:
+        conn.execute("ALTER TABLE decision_makers ADD COLUMN dm_phone TEXT NOT NULL DEFAULT ''")
+    if "dm_linkedin_url" not in dm_cols:
+        conn.execute("ALTER TABLE decision_makers ADD COLUMN dm_linkedin_url TEXT NOT NULL DEFAULT ''")
+    if "email_verification_status" not in dm_cols:
+        conn.execute("ALTER TABLE decision_makers ADD COLUMN email_verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED'")
+    if "email_verified_at" not in dm_cols:
+        conn.execute("ALTER TABLE decision_makers ADD COLUMN email_verified_at TEXT")
+    if "contact_source" not in dm_cols:
+        conn.execute("ALTER TABLE decision_makers ADD COLUMN contact_source TEXT NOT NULL DEFAULT ''")
     conn.commit()
     return conn
 
@@ -172,6 +231,8 @@ def upsert_companies(conn: sqlite3.Connection, records: Iterable[dict[str, objec
                 r.get("phone_type", ""),
                 r.get("website_resolution_status", default_res_status),
                 r.get("website_match_confidence", ""),
+                normalize_verification_status(r.get("email_verification_status")),
+                (str(r.get("email_verified_at") or "").strip() or None),
                 r.get("source", "anac_soa_v2"),
                 now,
                 now,
@@ -183,8 +244,9 @@ def upsert_companies(conn: sqlite3.Connection, records: Iterable[dict[str, objec
         region, sector_cluster, ateco_2025, soa_categories, max_soa_classifica,
         estimated_min_eur, website_url, domain, company_email, company_phone,
         phone_type, website_resolution_status, website_match_confidence,
+        email_verification_status, email_verified_at,
         source, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(piva) DO UPDATE SET
         company_name=COALESCE(NULLIF(excluded.company_name, ''), companies.company_name),
         legal_form=COALESCE(NULLIF(excluded.legal_form, ''), companies.legal_form),
@@ -206,6 +268,11 @@ def upsert_companies(conn: sqlite3.Connection, records: Iterable[dict[str, objec
             ELSE companies.website_resolution_status
         END,
         website_match_confidence=COALESCE(NULLIF(excluded.website_match_confidence, ''), companies.website_match_confidence),
+        email_verification_status=CASE
+            WHEN excluded.email_verification_status <> 'UNVERIFIED' THEN excluded.email_verification_status
+            ELSE companies.email_verification_status
+        END,
+        email_verified_at=COALESCE(NULLIF(excluded.email_verified_at, ''), companies.email_verified_at),
         updated_at=excluded.updated_at
     """
     with conn:
@@ -348,6 +415,12 @@ def upsert_decision_makers(conn: sqlite3.Connection, records: Iterable[dict[str,
                 r.get("source_type", "GOVERNANCE_PDF"),
                 r.get("source_url", ""),
                 r.get("evidence_snippet", "") or "",
+                sanitize_dm_email(r.get("dm_email")),
+                str(r.get("dm_phone", "") or "").strip(),
+                str(r.get("dm_linkedin_url", "") or "").strip(),
+                normalize_verification_status(r.get("email_verification_status")),
+                (str(r.get("email_verified_at") or "").strip() or None),
+                str(r.get("contact_source", "") or "").strip(),
                 r.get("extracted_at", now),
             )
         )
@@ -356,8 +429,11 @@ def upsert_decision_makers(conn: sqlite3.Connection, records: Iterable[dict[str,
     sql = """
     INSERT INTO decision_makers (
         dm_key, piva, domain, full_name, role_title, role_priority,
-        source_type, source_url, evidence_snippet, extracted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        source_type, source_url, evidence_snippet,
+        dm_email, dm_phone, dm_linkedin_url,
+        email_verification_status, email_verified_at, contact_source,
+        extracted_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(dm_key) DO UPDATE SET
         domain=COALESCE(NULLIF(excluded.domain, ''), decision_makers.domain),
         role_title=CASE
@@ -377,6 +453,15 @@ def upsert_decision_makers(conn: sqlite3.Connection, records: Iterable[dict[str,
             WHEN excluded.role_priority >= decision_makers.role_priority THEN excluded.evidence_snippet
             ELSE decision_makers.evidence_snippet
         END,
+        dm_email=COALESCE(NULLIF(excluded.dm_email, ''), decision_makers.dm_email),
+        dm_phone=COALESCE(NULLIF(excluded.dm_phone, ''), decision_makers.dm_phone),
+        dm_linkedin_url=COALESCE(NULLIF(excluded.dm_linkedin_url, ''), decision_makers.dm_linkedin_url),
+        email_verification_status=CASE
+            WHEN excluded.email_verification_status <> 'UNVERIFIED' THEN excluded.email_verification_status
+            ELSE decision_makers.email_verification_status
+        END,
+        email_verified_at=COALESCE(NULLIF(excluded.email_verified_at, ''), decision_makers.email_verified_at),
+        contact_source=COALESCE(NULLIF(excluded.contact_source, ''), decision_makers.contact_source),
         extracted_at=excluded.extracted_at
     """
     with conn:
