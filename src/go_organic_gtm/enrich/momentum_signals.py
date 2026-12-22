@@ -476,10 +476,14 @@ def extract_page_digest(html: str, base_url: str, *, reference_date: date | None
     for href, anchor in parser.hrefs:
         if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
             continue
-        abs_url = urljoin(base_url, href).split("#", 1)[0]
-        if not abs_url.lower().startswith(("http://", "https://")):
+        try:
+            abs_url = urljoin(base_url, href).split("#", 1)[0]
+            if not abs_url.lower().startswith(("http://", "https://")):
+                continue
+            parsed_path = urlparse(abs_url).path
+        except ValueError:
             continue
-        if SKIP_EXT_RE.search(urlparse(abs_url).path):
+        if SKIP_EXT_RE.search(parsed_path):
             continue
         host = _norm_host(abs_url)
         if not base_host or host != base_host:
@@ -487,11 +491,11 @@ def extract_page_digest(html: str, base_url: str, *, reference_date: date | None
         norm_key = abs_url.rstrip("/").lower()
         if norm_key in seen_urls or norm_key == base_url.rstrip("/").lower():
             continue
-        combo = f"{urlparse(abs_url).path} {anchor}"
+        combo = f"{parsed_path} {anchor}"
         if CAREERS_HREF_RE.search(combo) and len(careers_urls) < 2:
             seen_urls.add(norm_key)
             careers_urls.append(abs_url)
-        elif NEWS_HREF_RE.search(urlparse(abs_url).path) and len(news_urls) < 2:
+        elif NEWS_HREF_RE.search(parsed_path) and len(news_urls) < 2:
             seen_urls.add(norm_key)
             news_urls.append(abs_url)
 
