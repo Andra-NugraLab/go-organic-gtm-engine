@@ -171,7 +171,13 @@ FUNDING_MA_RE = re.compile(
 )
 
 TECH_ACQUISITION_RE = re.compile(
-    r"\bacquisizione\s+di\s+(?:audio|video|dati|immagini|segnali|misure|suoni|clienti|lead)\b",
+    r"\bacquisizione\s+(?:di\s+)?(?:audio|video|dati|immagini|segnali|misure|suoni|clienti|lead|candidature)\b",
+    re.I,
+)
+
+NEGATIVE_OR_METAPHOR_RE = re.compile(
+    r"\b(?:fusione\s+di\s+innovazione|tar\s+(?:\w+\s+)?sospende|sospende\s+l['\u2019]aggiudicazione|"
+    r"revoca\s+l['\u2019]appalto|restano\s+tutte\s+le\s+preoccupazioni|nessun\s+piano\s+presentato)\b",
     re.I,
 )
 
@@ -381,7 +387,7 @@ class _PageDigestParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
         ad = {k.lower(): (v or "") for k, v in attrs}
-        if t in ("script", "style", "noscript", "svg"):
+        if t in ("script", "style", "noscript", "svg", "select", "option"):
             self._skip_depth += 1
             return
         if self._skip_depth > 0:
@@ -413,7 +419,7 @@ class _PageDigestParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
-        if t in ("script", "style", "noscript", "svg"):
+        if t in ("script", "style", "noscript", "svg", "select", "option"):
             if self._skip_depth > 0:
                 self._skip_depth -= 1
             return
@@ -577,7 +583,7 @@ def classify_momentum_text(
         m_fund = FUNDING_MA_RE.search(clean_blob)
         if m_fund:
             ctx = _snippet_around(clean_blob, m_fund, radius=90)
-            if not TECH_ACQUISITION_RE.search(ctx):
+            if not TECH_ACQUISITION_RE.search(ctx) and not NEGATIVE_OR_METAPHOR_RE.search(clean_blob):
                 return "FUNDING_OR_MA", ctx
 
     if not is_history_page:
@@ -588,7 +594,7 @@ def classify_momentum_text(
                 return "EXPANSION_NEW_SITE", ctx
 
     m_ten = TENDER_WIN_RE.search(clean_blob)
-    if m_ten:
+    if m_ten and not NEGATIVE_OR_METAPHOR_RE.search(clean_blob):
         return "MAJOR_TENDER_WIN", _snippet_around(clean_blob, m_ten)
 
     m_prod = NEW_PRODUCT_RE.search(clean_blob)

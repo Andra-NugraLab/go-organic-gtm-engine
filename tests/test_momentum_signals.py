@@ -254,3 +254,17 @@ def test_false_positive_regression_guards():
     assert clean_ev["signal_code"] == "AI_SEARCH_SCHEMA_GAP"
     assert "credit" not in clean_ev["why_now"].lower()
     assert "credit" not in clean_ev["signal_summary"].lower()
+
+    # Batch E5b regression guards: data/candidature acquisition, metaphors, negative tender news, select dropdowns
+    assert classify_momentum_text("Media", "Sistemi di acquisizione dati e sensoristica")[0] == "NONE"
+    assert classify_momentum_text("Corso", "Acquisizione candidature partecipazione corso")[0] == "NONE"
+    assert classify_momentum_text("News", "Una fusione di innovazione e tradizione")[0] == "NONE"
+    assert classify_momentum_text("Appalto", "Il Tar Piemonte sospende l'aggiudicazione dell'appalto da 10 milioni")[0] == "NONE"
+    sel_html = (
+        "<html><body><main><p>Send your CV</p>"
+        "<select><option>Business Development Department</option></select>"
+        "</main></body></html>"
+    )
+    sel_dig = extract_page_digest(sel_html, "https://termotest.example.invalid/careers", reference_date=REF)
+    assert "Business Development Department" not in sel_dig["body_text"]
+    assert classify_momentum_text(sel_dig["title"], sel_dig["body_text"], is_careers_page=True)[0] == "NONE"
